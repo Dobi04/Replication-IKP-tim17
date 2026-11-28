@@ -85,8 +85,21 @@ Do faze 3 se ne menja kod. Predloženi povratni tipovi ostaju `bool` u trenutnoj
 
 | Bloker | Projekat/fajl | Vlasnik | Plan |
 |---|---|---|---|
-| `ClientLib` potpis i implementacija | `ClientLib.cpp`, `ClientLib.h` | A | Uskladiti u Koraku 0, Faza 3 |
-| `PendingQueue` ne čuva ceo `DataBody` | `OriginalQueueProc/PendingQueue.*` | A | Promeniti tip/interfejs u Koraku 0, bez logike iz Koraka 3 |
-| Nedostaje `Sync.h` i stvarni testovi sinhronizacije | `Common`, `Protocol.Tests` | A | Dodati u Fazi 3 |
-| Duplo definirani simboli `ByteOrder`/`Protocol` u linkovanju | `Common`, `Net`, `ClientLib` | A | Bloker/Bašelajn za sledeću fazu; trenutno build uspeva |
+| Duplo definisani simboli `ByteOrder`/`Protocol` u linkovanju | `Common`, `Net`, `ClientLib` | A | Ostaje uočen bloker pre sledeće faze; poslednji build je bez upozorenja i duplikati nisu ponovili se |
 | Većina implementacija je TODO skeleton | komponente svih članova | A i B | Ne ispraviti van domena |
+
+## 7. Rezultat Faze 3
+
+U Fazi 3 ispravke su primenjene samo u vlasničkom delu člana A:
+
+| Stavka | Build posle izmene | Test | Commit |
+|---|---|---|---|
+| Potpisi i stub `ClientLib` | uspešan, 14 upozorenja, 0 grešaka | build celog solutiona | `31078e8 fix(clientlib): align public signatures and add empty stub` |
+| `PendingQueue` čuva ceo `DataBody` | uspešan, 0 upozorenja, 0 grešaka | build celog solutiona | `4927e48 fix(queueproc): store full DataBody in PendingQueue` |
+| `Sync.h` i stvarni testovi | uspešan, 0 upozorenja, 0 grešaka | `Protocol.Tests`: svi testovi prošli | `d700195 feat(common): add Win32 Sync wrappers and tests` |
+
+Izvršeni stvarni testovi u `Protocol.Tests`:
+
+- `SyncTwoThreadsIncrementCounter`: `PASS` sa tačnim rezultatom `200000`;
+- `SyncEventTimeoutAndSignal`: `PASS`;
+- `SyncThreadJoinWaitsForCompletion`: `PASS`.
