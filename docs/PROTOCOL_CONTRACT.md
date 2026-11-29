@@ -121,25 +121,22 @@ Pri pokretanju `Original-QueueProc` inicira `GET_MESSAGES`.
 
 ## 8. Format zapisa u dnevniku
 
-**PREDLOG — ČEKA ODOBRENJE ČLANA B.**
-
 Zajednički format za Original `LocalLog` i Kopija `AppendOnlyLog`:
 
 | Polje | Veličina | Opis |
 |---|---:|---|
-| Magic | 4 B | fiksna identifikacija 4 bajta |
-| Payload length | 4 B | dužina `DataBody` zapisa |
-| DataBody | 24 B | isti format kao DATA |
-| CRC32 | 4 B | CRC32 nad Magic, dužinom i DataBody |
+| Tip | 1 B | `LOG_RECORD_DATA` ili `LOG_RECORD_ACKED` |
+| Payload | N B | Serijalizovano telo koje određuje tip zapisa |
+| CRC32 | 4 B | CRC-32 (IEEE 802.3), big-endian, nad bajtom tipa i celim payload-om |
 
-Predlog počinje specijalizacijom koju treba usaglasiti sa postojećim fajl-formatom člana B. Nema instrukcije da se trenutno menja B-ov format.
+`LOG_RECORD_DATA` ima payload `DataBody` od 24 B, pa ceo zapis zauzima 29 B. Ovaj tip zapisa upisuju Original i Kopija. `LOG_RECORD_ACKED` ima payload `AckBody` od 8 B, pa ceo zapis zauzima 13 B; upisuje ga samo Original, nakon što primi ACK za poruku. CRC ne obuhvata sopstvena 4 bajta.
 
 Posle restarta:
 
 - dnevnik se čita sekvencijalno od početka;
 - indeks se obnavlja isključivo iz zapisa u dnevniku;
-- ako poslednji zapisa nema kompletan zaglavlje, telo ili CRC32, taj rep se odsijeca;
-- validan CRC obavezno potvrđuje kompletan zapis;
+- pri prvom nepotpunom zapisu ili zapisu sa neispravnim CRC-om, taj zapis i sav naredni sadržaj čine nevažeći rep i odbacuju se (dnevnik se odseca na početku tog zapisa);
+- poruka je „pending” ako postoji njen `DATA` zapis, a ne postoji odgovarajući `ACKED` zapis;
 - dnevnik je izvor istine, a indeks samo derivirani accelerator.
 
 ## 9. Dodela `messageId`
