@@ -179,12 +179,12 @@ Prenos `queueName` između komponenti mora kopirati ime u vlastiti bafer. `Queue
 1. Konkretan format `CONNECT`, `PAIR_HELLO`, `CONNECT_REPLY` i `PAIR_HELLO_REPLY` je predlog i čeka odobrenje.
 2. `RESPONSE` je u `Protocol.h` definisan kao `count uint16` pa `isLast uint8`; u ovom ugovoru je taj redosled usvojen kao predlog i čeka odobrenje.
 3. Mehanizam porta koristi anonimni pipe: handle se prosleđuje procesu kroz komandnu liniju, a `QueueProc` upisuje stvarni port kao 2 bajta, big-endian. `Master` čeka do `QUEUE_PROC_READY_TIMEOUT_MS`. **PREDLOG — ČEKA ODOBRENJE.**
-4. Format zapisa dnevnika je zajednički predlog i čeka odobrenje člana B.
-5. Lokalni PDF `Projekat_17_Dizajn_v3.pdf` nije mogao biti automatski ekstraktovan u ovom runtime-u, pa se tekst poredi sa `02-Dizajn.md` i `Protocol.h`.
-6. Nije pronađen lokalni dokument `IKP_Projekat_Plan_Rada_Tim_17`; članovima uloga Koraka 1–9 mora biti proverena prema stvarnoj work-plan datoteci ako postoji van repozitorijuma.
-7. Odakle treba slati `BUSY` dok traje integrity update? Trenutni predlog otvara port za uređaje tek po završetku update-a, pa `Original-QueueProc` pre toga ne može da odgovori uređaju. Odluka je otvorena za A i B:
+4. Format dnevnika iz odeljka 8 usklađen je sa `LogFormat.h`; B treba da potvrdi da je prihvaćen u ugovoru.
+5. Odakle treba slati `BUSY` dok traje integrity update? Trenutni predlog otvara port za uređaje tek po završetku update-a, pa `Original-QueueProc` pre toga ne može da odgovori uređaju. Odluka je otvorena za A i B:
    - **(a)** `Original-QueueProc` sluša od starta, ali do završetka update-a na svaki zahtev uređaja odgovara samo sa `BUSY`. Prednost: `OriginalMaster` ne mora da posreduje u `BUSY` odgovorima. Mana: port procesa postaje dostupan pre nego što je red sinhronizovan.
    - **(b)** `OriginalMaster` ne vraća `CONNECT_REPLY` dok proces ne prijavi da je sinhronizovan; dok čeka, `BUSY` šalje `OriginalMaster`. Prednost: uređaji ne dobijaju port pre spremnosti reda. Mana: Master mora da prati sinhronizaciju i odgovara na ponovljene zahteve dok čeka.
+6. CRC-32 (IEEE 802.3) iz formata dnevnika implementira se u `Common` u Koraku 1. Potvrditi da planirana implementacija odgovara ovom formatu.
+7. `PortBody` za `CONNECT_REPLY` sadrži samo port i nema statusno polje. Predlog je da se greške prijave porukom `ERROR_MSG`; potvrditi da je to željeno ponašanje.
 
 ## Tabela odobrenja
 
