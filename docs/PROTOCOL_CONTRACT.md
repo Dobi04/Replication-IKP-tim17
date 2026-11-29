@@ -82,12 +82,11 @@ Jedna poruka teče ovako:
 
 ## 5. Portovi QueueProc procesa
 
-`QueueProc` procesi moraju da slušaju na portu `0`. Master pokreće proces i dobija dodeljeni port kroz argument komandne linije ili IPC pipe.
+`QueueProc` proces sluša na portu `0`, pa operativni sistem dodeljuje slobodan port. `Master` pokreće proces i prosleđuje mu handle anonimnog pipe-a kroz komandnu liniju. Kada je listener spreman, `QueueProc` upisuje dodeljeni port u pipe kao 2 bajta, big-endian. Port se ne prenosi kao argument komandne linije.
 
-**PREDLOG — ČEKA ODOBRENJE: argument komandne linije.**  
-Argumentom se prenosi isti port koji proces prijavi, sa jasno definisanom sintaksom i bez stalnog računanja da je proces spojen. U ovom koraku izabrano je na nepromenjivi način: Master ne vraća port klijentu pre nego što je proces zaista počeo da sluša i spreman je za povezivanje.
+`Master` čeka prijavu spremnosti najduže `QUEUE_PROC_READY_TIMEOUT_MS` (trenutno 5000 ms). Tek po prijemu porta sme da ga vrati klijentu ili partnerskom procesu. Ako prijava ne stigne u roku, pokretanje procesa nije uspelo.
 
-Alternative pipe-a ostaju dozvoljene dizajnom, ali odabrani predlog je argument plus opisani ready prozor.
+**PREDLOG — ČEKA ODOBRENJE.**
 
 ## 6. Konstante
 
@@ -179,7 +178,7 @@ Prenos `queueName` između komponenti mora kopirati ime u vlastiti bafer. `Queue
 
 1. Konkretan format `CONNECT`, `PAIR_HELLO`, `CONNECT_REPLY` i `PAIR_HELLO_REPLY` je predlog i čeka odobrenje.
 2. `RESPONSE` je u `Protocol.h` definisan kao `count uint16` pa `isLast uint8`; u ovom ugovoru je taj redosled usvojen kao predlog i čeka odobrenje.
-3. Izabran je pipe/argument predlog za port; predlog zahteva izbor argumenta kao zaključen mehanizam.
+3. Mehanizam porta koristi anonimni pipe: handle se prosleđuje procesu kroz komandnu liniju, a `QueueProc` upisuje stvarni port kao 2 bajta, big-endian. `Master` čeka do `QUEUE_PROC_READY_TIMEOUT_MS`. **PREDLOG — ČEKA ODOBRENJE.**
 4. Format zapisa dnevnika je zajednički predlog i čeka odobrenje člana B.
 5. Lokalni PDF `Projekat_17_Dizajn_v3.pdf` nije mogao biti automatski ekstraktovan u ovom runtime-u, pa se tekst poredi sa `02-Dizajn.md` i `Protocol.h`.
 6. Nije pronađen lokalni dokument `IKP_Projekat_Plan_Rada_Tim_17`; članovima uloga Koraka 1–9 mora biti proverena prema stvarnoj work-plan datoteci ako postoji van repozitorijuma.
