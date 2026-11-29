@@ -24,7 +24,7 @@ Maksimalna dužina tela je 1 MiB (`1048576` B). Okvir čija dužina tela premaš
 |---|---:|---|---|
 | CONNECT | 1 | Uređaj/ClientLib -> OriginalMaster | Zahtev za povezivanje na ime reda |
 | CONNECT_REPLY | 2 | OriginalMaster -> ClientLib | Master je pripremio Original-QueueProc i vraća port |
-| BUSY | 3 | Original-QueueProc -> ClientLib | Prijem je u toku ili red nije otvoren za uređaje |
+| BUSY | 3 | Čeka odluku A i B: Original-QueueProc ili OriginalMaster -> ClientLib | Red još nije spreman za uređaje tokom integrity update-a |
 | PAIR_HELLO | 4 | Original-QueueProc -> KopijaMaster | Uparivanje procesa istog reda |
 | PAIR_HELLO_REPLY | 5 | KopijaMaster -> Original-QueueProc | KopijaMaster je dobio spreman port Kopija-QueueProc |
 | DEVICE_DATA | 6 | Uređaj/ClientLib -> Original-QueueProc | Merenje pre početne dodele `messageId` |
@@ -115,8 +115,8 @@ Pri pokretanju `Original-QueueProc` inicira `GET_MESSAGES`.
 3. Paket mora imati `isLast = 1` samo za poslednji paket.
 4. Prazna Kopija odgovara jednim paketom sa `count = 0`, `isLast = 1`.
 5. Original obrađuje pakete tačno redom pristizanja i ne dodeljuje novi port uređajima dok nije primio i obradio poslednji paket.
-6. Original pre prijema novog uređaja može da pošalje `BUSY`; uređaj ponavlja `CONNECT` posle `BUSY_RETRY_DELAY_MS`.
-7. Port reda za uređaje otvara se tek posle poslednjeg paketa i ažuriranja `messageId`.
+6. Način prijave da red još nije spreman tokom integrity update-a je otvoreno pitanje iz odeljka 12. Uređaj koji dobije `BUSY` ponavlja `CONNECT` posle `BUSY_RETRY_DELAY_MS`.
+7. Predlog toka otvara port reda za uređaje tek posle poslednjeg paketa i ažuriranja `messageId`. To nije usaglašeno sa slanjem `BUSY` preko `Original-QueueProc` pre otvaranja porta; odluka je ostavljena A i B.
 
 ## 8. Format zapisa u dnevniku
 
@@ -182,6 +182,9 @@ Prenos `queueName` između komponenti mora kopirati ime u vlastiti bafer. `Queue
 4. Format zapisa dnevnika je zajednički predlog i čeka odobrenje člana B.
 5. Lokalni PDF `Projekat_17_Dizajn_v3.pdf` nije mogao biti automatski ekstraktovan u ovom runtime-u, pa se tekst poredi sa `02-Dizajn.md` i `Protocol.h`.
 6. Nije pronađen lokalni dokument `IKP_Projekat_Plan_Rada_Tim_17`; članovima uloga Koraka 1–9 mora biti proverena prema stvarnoj work-plan datoteci ako postoji van repozitorijuma.
+7. Odakle treba slati `BUSY` dok traje integrity update? Trenutni predlog otvara port za uređaje tek po završetku update-a, pa `Original-QueueProc` pre toga ne može da odgovori uređaju. Odluka je otvorena za A i B:
+   - **(a)** `Original-QueueProc` sluša od starta, ali do završetka update-a na svaki zahtev uređaja odgovara samo sa `BUSY`. Prednost: `OriginalMaster` ne mora da posreduje u `BUSY` odgovorima. Mana: port procesa postaje dostupan pre nego što je red sinhronizovan.
+   - **(b)** `OriginalMaster` ne vraća `CONNECT_REPLY` dok proces ne prijavi da je sinhronizovan; dok čeka, `BUSY` šalje `OriginalMaster`. Prednost: uređaji ne dobijaju port pre spremnosti reda. Mana: Master mora da prati sinhronizaciju i odgovara na ponovljene zahteve dok čeka.
 
 ## Tabela odobrenja
 
