@@ -50,18 +50,18 @@ Ukupno: 24 B.
 
 ### Ostale poruke
 
-| Tip | Predloženi format | Status |
+| Tip | Format prema `Protocol.h` | Napomena |
 |---|---|---|
-| ACK | `messageId uint64` (8 B) | Fiksno iz `AckBody` |
-| CONNECT | `QueueNameBody`: tačno 128 B, ime reda kao bajtovi, nule dopunjavanje, završna nula obavezna; praktični sadržaj bez nula je do 127 B | Trenutna vrednost iz `Protocol.h`; format se smatra predlogom za zamrzavanje |
-| CONNECT_REPLY | `port uint16` big-endian (2 B); status nije definisan u postojećem `PortBody` | `PREDLOG — ČEKA ODOBRENJE` |
-| BUSY | Prazno telo, dužina 0 | Direktno iz `Protocol.h` |
-| PAIR_HELLO | `QueueNameBody`: tačno 128 B, ime reda kao bajtovi, nule dopunjavanje, završna nula obavezna | Trenutna vrednost iz `Protocol.h`; format se smatra predlogom za zamrzavanje |
-| PAIR_HELLO_REPLY | `port uint16` big-endian (2 B); status nije definisan u postojećem `PortBody` | `PREDLOG — ČEKA ODOBRENJE` |
-| DEVICE_DATA | Isto `DataBody`, 24 B; `messageId` se ignoriše pri prijemu, a Original dodeljuje novi ID | Direktno iz `Protocol.h` |
-| GET_MESSAGES | Prazno telo, dužina 0 | Direktno iz `Protocol.h` |
-| RESPONSE | `count uint16` big-endian + `isLast uint8` + niz `count` DATA tela (24 B po zapisu), ukupno 3 B hedera i najviše 12003 B pri 500 zapisa | Trenutna vrednost iz `Protocol.h`; redosled se zamrzava kao predlog |
-| ERROR_MSG | `errorCode uint16` big-endian (2 B) | Direktno iz `Protocol.h` |
+| ACK | `AckBody`: `messageId uint64` (8 B) | Telo i veličina definisani u `Protocol.h` |
+| CONNECT | `QueueNameBody`: tačno 128 B; ime reda je nula-dopunjeno, završni nulti bajt je obavezan, pa ime može imati najviše 127 bajtova | Telo definisano u `Protocol.h`; čeka odobrenje ugovora |
+| CONNECT_REPLY | `PortBody`: `port uint16` big-endian (2 B); nema statusnog polja | Telo definisano u `Protocol.h`; greška se predlaže preko `ERROR_MSG`, čeka potvrdu u odeljku 12 |
+| BUSY | Prazno telo, dužina 0 | Tip je definisan u `Protocol.h`; pošiljalac čeka odluku A i B |
+| PAIR_HELLO | `QueueNameBody`: tačno 128 B; ime reda je nula-dopunjeno, završni nulti bajt je obavezan, pa ime može imati najviše 127 bajtova | Telo definisano u `Protocol.h`; čeka odobrenje ugovora |
+| PAIR_HELLO_REPLY | `PortBody`: `port uint16` big-endian (2 B); nema statusnog polja | Telo definisano u `Protocol.h`; čeka odobrenje ugovora |
+| DEVICE_DATA | `DataBody`, 24 B; `messageId` se ignoriše pri prijemu, a Original dodeljuje novi ID | Telo definisano u `Protocol.h` |
+| GET_MESSAGES | Prazno telo, dužina 0 | Tip je definisan u `Protocol.h` |
+| RESPONSE | `ResponseHeader`: `count uint16` big-endian + `isLast uint8` (0 ili 1), zatim tačno `count` `DataBody` zapisa (24 B svaki); ukupno najviše 12003 B za 500 zapisa | Struktura i redosled polja definisani u `Protocol.h`; potvrditi odobrenje ugovora u odeljku 12 |
+| ERROR_MSG | `ErrorBody`: `errorCode uint16` big-endian (2 B) | Telo definisano u `Protocol.h` |
 
 `PREDLOG — ČEKA ODOBRENJE` se ne smatra zamrznutim formatom dok ga A i B ne prihvate.
 
@@ -136,7 +136,7 @@ Posle restarta:
 - indeks se obnavlja isključivo iz zapisa u dnevniku;
 - pri prvom nepotpunom zapisu ili zapisu sa neispravnim CRC-om, taj zapis i sav naredni sadržaj čine nevažeći rep i odbacuju se (dnevnik se odseca na početku tog zapisa);
 - poruka je „pending” ako postoji njen `DATA` zapis, a ne postoji odgovarajući `ACKED` zapis;
-- dnevnik je izvor istine, a indeks samo derivirani accelerator.
+- dnevnik je izvor istine, a indeks je samo izvedeni indeks.
 
 ## 9. Dodela `messageId`
 
