@@ -51,6 +51,8 @@ Each file has one primary owner. The user is **Member A**.
 
 ### 4.1 Branch Structure
 
+Default branch is `main`.
+
 ```text
 main                      ← always buildable, stable; updated only at milestones
  └─ development           ← integration branch; all PRs target here
