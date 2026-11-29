@@ -2,6 +2,10 @@
 
 #include "../../lib/Common/Protocol.h"
 
+// Temporary implementation for Step 0.
+// In Step 3, replace it with a FIFO queue and messageId map protected through Sync.h.
+// Step 4 must exceed the 64-entry capacity to restore unacknowledged messages from LocalLog after restart.
+
 /** @brief Queue of messages awaiting acknowledgement. */
 class PendingQueue
 {
