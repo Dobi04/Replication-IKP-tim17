@@ -1,44 +1,44 @@
-# PROTOKOL UGOVOR — Replication IKP Tim 17
+# PROTOCOL CONTRACT — Replication IKP Team 17
 
-Status: nacrt pred zamrzavanje  
-Članovi: A i B  
-Protokol: verzija 1
+Status: draft pending freeze
+Members: A and B
+Protocol: version 1
 
-## 1. TCP okvir
+## 1. TCP Frame
 
 Svaki frame ima 6-bajtno zaglavlje i opcionalno telo:
 
-| Polje | Veličina | Kodiranje |
+| Field | Size | Encoding |
 |---|---:|---|
-| Verzija | 1 B | bez potpisivanja |
-| Tip | 1 B | numerička vrednost `MessageType` |
-| Dužina tela | 4 B | big-endian |
+| Version | 1 B | unsigned |
+| Type | 1 B | numeric `MessageType` value |
+| Body length | 4 B | big-endian |
 
-Ukupna veličina zaglavlja je 6 B. Višebajtne vrednosti u telima i zaglavlju prenose se big-endian. `float32` se prenosi kao IEEE 754 bitovi, bez zaokruživanja.
+The total header size is 6 B. Multi-byte values in the body and header are transmitted in big-endian order. `float32` is transmitted as IEEE 754 bits, without rounding.
 
-Maksimalna dužina tela je 1 MiB (`1048576` B). Okvir čija dužina tela premašuje maksimum odbija se pre čitanja tela. Nepotpun zaglavlje ili telo prekida prijem i smatra se greškom veze.
+The maximum body length is 1 MiB (`1048576` B). A frame whose body length exceeds the maximum is rejected before the body is read. An incomplete header or body terminates reception and is treated as a connection error.
 
-## 2. Tipovi poruka
+## 2. Message Types
 
-| Tip | Numerička vrednost | Smer | Kada se šalje |
+| Type | Numeric value | Direction | When sent |
 |---|---:|---|---|
-| CONNECT | 1 | Uređaj/ClientLib -> OriginalMaster | Zahtev za povezivanje na ime reda |
-| CONNECT_REPLY | 2 | OriginalMaster -> ClientLib | Master je pripremio Original-QueueProc i vraća port |
-| BUSY | 3 | Čeka odluku A i B: Original-QueueProc ili OriginalMaster -> ClientLib | Red još nije spreman za uređaje tokom integrity update-a |
-| PAIR_HELLO | 4 | Original-QueueProc -> KopijaMaster | Uparivanje procesa istog reda |
-| PAIR_HELLO_REPLY | 5 | KopijaMaster -> Original-QueueProc | KopijaMaster je dobio spreman port Kopija-QueueProc |
-| DEVICE_DATA | 6 | Uređaj/ClientLib -> Original-QueueProc | Merenje pre početne dodele `messageId` |
-| DATA | 7 | Original-QueueProc -> Kopija-QueueProc | Prenos potvrđive poruke na Kopiju |
-| ACK | 8 | Kopija-QueueProc -> Original-QueueProc | Trajno sačuvan ili ranije trajno sačuvan duplikat |
-| GET_MESSAGES | 9 | Original-QueueProc -> Kopija-QueueProc | Integrity update pri startu Original procesa |
-| RESPONSE | 10 | Kopija-QueueProc -> Original-QueueProc | Jedan paket poruka iz integrity update-a |
-| ERROR_MSG | 11 | Prijemnik -> pošiljalac | Pri protokolnoj ili operativnoj grešci |
+| CONNECT | 1 | Device/ClientLib -> OriginalMaster | Request to connect to a queue name |
+| CONNECT_REPLY | 2 | OriginalMaster -> ClientLib | Master has prepared Original-QueueProc and returns its port |
+| BUSY | 3 | Awaiting decision by A and B: Original-QueueProc or OriginalMaster -> ClientLib | The queue is not ready for devices during the integrity update |
+| PAIR_HELLO | 4 | Original-QueueProc -> CopyMaster | Pairing the processes for the same queue |
+| PAIR_HELLO_REPLY | 5 | CopyMaster -> Original-QueueProc | CopyMaster returns the ready Copy-QueueProc port |
+| DEVICE_DATA | 6 | Device/ClientLib -> Original-QueueProc | Measurement before the initial `messageId` assignment |
+| DATA | 7 | Original-QueueProc -> Copy-QueueProc | Transfer of a message awaiting acknowledgement to Copy |
+| ACK | 8 | Copy-QueueProc -> Original-QueueProc | A durably written message or previously durably written duplicate |
+| GET_MESSAGES | 9 | Original-QueueProc -> Copy-QueueProc | Integrity update when Original starts |
+| RESPONSE | 10 | Copy-QueueProc -> Original-QueueProc | One batch of messages from the integrity update |
+| ERROR_MSG | 11 | Receiver -> sender | On a protocol or operational error |
 
-## 3. Telo poruka
+## 3. Message Bodies
 
-### DATA
+### DATA Body
 
-| Polje | Tip | Veličina | Jedinica |
+| Field | Type | Size | Unit |
 |---|---|---:|---|
 | `messageId` | `uint64` | 8 B | --- |
 | `deviceNumber` | `uint32` | 4 B | --- |
@@ -46,54 +46,54 @@ Maksimalna dužina tela je 1 MiB (`1048576` B). Okvir čija dužina tela premaš
 | `voltage` | `float32` | 4 B | V |
 | `power` | `float32` | 4 B | W |
 
-Ukupno: 24 B.
+Total: 24 B.
 
-### Ostale poruke
+### Other Messages
 
-| Tip | Format prema `Protocol.h` | Napomena |
+| Type | Format in `Protocol.h` | Notes |
 |---|---|---|
-| ACK | `AckBody`: `messageId uint64` (8 B) | Telo i veličina definisani u `Protocol.h` |
-| CONNECT | `QueueNameBody`: tačno 128 B; ime reda je nula-dopunjeno, završni nulti bajt je obavezan, pa ime može imati najviše 127 bajtova | Telo definisano u `Protocol.h`; čeka odobrenje ugovora |
-| CONNECT_REPLY | `PortBody`: `port uint16` big-endian (2 B); nema statusnog polja | Telo definisano u `Protocol.h`; greška se predlaže preko `ERROR_MSG`, čeka potvrdu u odeljku 12 |
-| BUSY | Prazno telo, dužina 0 | Tip je definisan u `Protocol.h`; pošiljalac čeka odluku A i B |
-| PAIR_HELLO | `QueueNameBody`: tačno 128 B; ime reda je nula-dopunjeno, završni nulti bajt je obavezan, pa ime može imati najviše 127 bajtova | Telo definisano u `Protocol.h`; čeka odobrenje ugovora |
-| PAIR_HELLO_REPLY | `PortBody`: `port uint16` big-endian (2 B); nema statusnog polja | Telo definisano u `Protocol.h`; čeka odobrenje ugovora |
-| DEVICE_DATA | `DataBody`, 24 B; `messageId` se ignoriše pri prijemu, a Original dodeljuje novi ID | Telo definisano u `Protocol.h` |
-| GET_MESSAGES | Prazno telo, dužina 0 | Tip je definisan u `Protocol.h` |
-| RESPONSE | `ResponseHeader`: `count uint16` big-endian + `isLast uint8` (0 ili 1), zatim tačno `count` `DataBody` zapisa (24 B svaki); ukupno najviše 12003 B za 500 zapisa | Struktura i redosled polja definisani u `Protocol.h`; potvrditi odobrenje ugovora u odeljku 12 |
-| ERROR_MSG | `ErrorBody`: `errorCode uint16` big-endian (2 B) | Telo definisano u `Protocol.h` |
+| ACK | `AckBody`: `messageId uint64` (8 B) | Body and size are defined in `Protocol.h` |
+| CONNECT | `QueueNameBody`: exactly 128 B; the queue name is zero-padded and must end with a null byte, so it can be at most 127 bytes long | Body is defined in `Protocol.h`; contract approval is pending |
+| CONNECT_REPLY | `PortBody`: `port uint16` big-endian (2 B); no status field | Body is defined in `Protocol.h`; errors are proposed to use `ERROR_MSG`, pending confirmation in Section 12 |
+| BUSY | Empty body, length 0 | Type is defined in `Protocol.h`; sender is awaiting a decision by A and B |
+| PAIR_HELLO | `QueueNameBody`: exactly 128 B; the queue name is zero-padded and must end with a null byte, so it can be at most 127 bytes long | Body is defined in `Protocol.h`; contract approval is pending |
+| PAIR_HELLO_REPLY | `PortBody`: `port uint16` big-endian (2 B); no status field | Body is defined in `Protocol.h`; contract approval is pending |
+| DEVICE_DATA | `DataBody`, 24 B; `messageId` is ignored on receipt and Original assigns a new ID | Body is defined in `Protocol.h` |
+| GET_MESSAGES | Empty body, length 0 | Type is defined in `Protocol.h` |
+| RESPONSE | `ResponseHeader`: `count uint16` big-endian + `isLast uint8` (0 or 1), followed by exactly `count` `DataBody` records (24 B each); at most 12003 B total for 500 records | Structure and field order are defined in `Protocol.h`; confirm contract approval in Section 12 |
+| ERROR_MSG | `ErrorBody`: `errorCode uint16` big-endian (2 B) | Body is defined in `Protocol.h` |
 
-`PREDLOG — ČEKA ODOBRENJE` se ne smatra zamrznutim formatom dok ga A i B ne prihvate.
+`PROPOSAL — AWAITING APPROVAL` is not considered a frozen format until accepted by A and B.
 
-## 4. Handshake i tok poruke
+## 4. Handshake and Message Flow
 
-1. `ClientLib.Connect(queueName)` poziva `OriginalMaster` na portu 5000.
-2. `OriginalMaster` pronalazi ili pokreće `Original-QueueProc`.
-3. Nakon što je port i proces spremni, šalje `CONNECT_REPLY` portom `Original-QueueProc`.
-4. Klijent otvara direktnu TCP vezu ka `Original-QueueProc`.
-5. `Original-QueueProc` šalje `PAIR_HELLO` svom paru preko `KopijaMaster` na portu 6000.
-6. `KopijaMaster` pronalazi ili pokreće `Kopija-QueueProc`, čeka spremnost i šalje `PAIR_HELLO_REPLY` portom procesa.
-7. Uspostavlja se direktna TCP veza `Original-QueueProc` -> `Kopija-QueueProc`.
-8. Master procesi ne rutiraju `DATA`, `ACK`, `GET_MESSAGES` niti `RESPONSE`.
+1. `ClientLib.Connect(queueName)` calls `OriginalMaster` on port 5000.
+2. `OriginalMaster` finds or starts `Original-QueueProc`.
+3. Once the process is ready and its port is available, `OriginalMaster` sends `CONNECT_REPLY` with the `Original-QueueProc` port.
+4. The client opens a direct TCP connection to `Original-QueueProc`.
+5. `Original-QueueProc` sends `PAIR_HELLO` to its peer through `CopyMaster` on port 6000.
+6. `CopyMaster` finds or starts `Copy-QueueProc`, waits for readiness, and sends `PAIR_HELLO_REPLY` with the process port.
+7. A direct TCP connection is established between `Original-QueueProc` and `Copy-QueueProc`.
+8. Master processes do not route `DATA`, `ACK`, `GET_MESSAGES`, or `RESPONSE`.
 
-Jedna poruka teče ovako:
+One message flows as follows:
 
 `DEVICE_DATA` -> dodela `messageId` -> `DATA` -> trajni upis -> flush -> `ACK` -> uklanjanje iz Original pending reda.
 
-## 5. Portovi QueueProc procesa
+## 5. QueueProc Ports
 
-`QueueProc` proces sluša na portu `0`, pa operativni sistem dodeljuje slobodan port. `Master` pokreće proces i prosleđuje mu handle anonimnog pipe-a kroz komandnu liniju. Kada je listener spreman, `QueueProc` upisuje dodeljeni port u pipe kao 2 bajta, big-endian. Port se ne prenosi kao argument komandne linije.
+The `QueueProc` process listens on port `0`, so the operating system assigns an available port. `Master` starts the process and passes it the anonymous-pipe handle through the command line. When the listener is ready, `QueueProc` writes the assigned port to the pipe as 2 bytes, big-endian. The port is not passed as a command-line argument.
 
-`Master` čeka prijavu spremnosti najduže `QUEUE_PROC_READY_TIMEOUT_MS` (trenutno 5000 ms). Tek po prijemu porta sme da ga vrati klijentu ili partnerskom procesu. Ako prijava ne stigne u roku, pokretanje procesa nije uspelo.
+`Master` waits at most `QUEUE_PROC_READY_TIMEOUT_MS` (currently 5000 ms) for the readiness notification. It may return the port to a client or peer process only after receiving it. If the notification does not arrive before the timeout, process startup has failed.
 
-**PREDLOG — ČEKA ODOBRENJE.**
+**PROPOSAL — AWAITING APPROVAL.**
 
-## 6. Konstante
+## 6. Constants
 
-| Konstanta | Vrednost |
+| Constant | Value |
 |---|---:|
 | `ORIGINAL_MASTER_PORT` | 5000 |
-| `KOPIJA_MASTER_PORT` | 6000 |
+| `COPY_MASTER_PORT` | 6000 |
 | `PROTOCOL_VERSION` | 1 |
 | `MAX_FRAME_SIZE` | 1048576 B |
 | `SEND_WINDOW_SIZE` | 64 |
@@ -106,92 +106,93 @@ Jedna poruka teče ovako:
 | `RESPONSE_HEADER_SIZE` | 3 B |
 | `ERROR_BODY_SIZE` | 2 B |
 
-## 7. Integrity update
+## 7. Integrity Update
 
-Pri pokretanju `Original-QueueProc` inicira `GET_MESSAGES`.
+At startup, `Original-QueueProc` initiates `GET_MESSAGES`.
 
-1. Kopija vraća sačuvane `DATA` poruke u paketima do 500 zapisa.
-2. Svaki `RESPONSE` sadrži `count` i oznaku `isLast`.
-3. Paket mora imati `isLast = 1` samo za poslednji paket.
-4. Prazna Kopija odgovara jednim paketom sa `count = 0`, `isLast = 1`.
-5. Original obrađuje pakete tačno redom pristizanja i ne dodeljuje novi port uređajima dok nije primio i obradio poslednji paket.
-6. Način prijave da red još nije spreman tokom integrity update-a je otvoreno pitanje iz odeljka 12. Uređaj koji dobije `BUSY` ponavlja `CONNECT` posle `BUSY_RETRY_DELAY_MS`.
-7. Predlog toka otvara port reda za uređaje tek posle poslednjeg paketa i ažuriranja `messageId`. To nije usaglašeno sa slanjem `BUSY` preko `Original-QueueProc` pre otvaranja porta; odluka je ostavljena A i B.
+1. Copy returns stored `DATA` messages in batches of up to 500 records.
+2. Each `RESPONSE` contains `count` and the `isLast` marker.
+3. Only the final batch may have `isLast = 1`.
+4. An empty Copy responds with one batch containing `count = 0` and `isLast = 1`.
+5. Original processes batches in exactly the order received and does not assign a new device port until it has received and processed the final batch.
+6. How to signal that the queue is not ready during the integrity update is an open question in Section 12. A device that receives `BUSY` retries `CONNECT` after `BUSY_RETRY_DELAY_MS`.
+7. The proposed flow opens the device queue port only after the final batch and `messageId` update. This is inconsistent with sending `BUSY` through `Original-QueueProc` before the port is opened; A and B have not yet decided between these approaches.
 
-## 8. Format zapisa u dnevniku
+## 8. Log Record Format
 
-Zajednički format za Original `LocalLog` i Kopija `AppendOnlyLog`:
+Shared format for Original `LocalLog` and Copy `AppendOnlyLog`:
 
-| Polje | Veličina | Opis |
+| Field | Size | Description |
 |---|---:|---|
-| Tip | 1 B | `LOG_RECORD_DATA` ili `LOG_RECORD_ACKED` |
-| Payload | N B | Serijalizovano telo koje određuje tip zapisa |
-| CRC32 | 4 B | CRC-32 (IEEE 802.3), big-endian, nad bajtom tipa i celim payload-om |
+| Type | 1 B | `LOG_RECORD_DATA` or `LOG_RECORD_ACKED` |
+| Payload | N B | Serialized body determined by the record type |
+| CRC32 | 4 B | CRC-32 (IEEE 802.3), big-endian, over the type byte and entire payload |
 
-`LOG_RECORD_DATA` ima payload `DataBody` od 24 B, pa ceo zapis zauzima 29 B. Ovaj tip zapisa upisuju Original i Kopija. `LOG_RECORD_ACKED` ima payload `AckBody` od 8 B, pa ceo zapis zauzima 13 B; upisuje ga samo Original, nakon što primi ACK za poruku. CRC ne obuhvata sopstvena 4 bajta.
+`LOG_RECORD_DATA` has a 24 B `DataBody` payload, so the complete record is 29 B. Original and Copy write this record type. `LOG_RECORD_ACKED` has an 8 B `AckBody` payload, so the complete record is 13 B; only Original writes it, after receiving an ACK for the message. The CRC does not include its own 4 bytes.
 
-Posle restarta:
+After restart:
 
-- dnevnik se čita sekvencijalno od početka;
-- indeks se obnavlja isključivo iz zapisa u dnevniku;
-- pri prvom nepotpunom zapisu ili zapisu sa neispravnim CRC-om, taj zapis i sav naredni sadržaj čine nevažeći rep i odbacuju se (dnevnik se odseca na početku tog zapisa);
-- poruka je „pending” ako postoji njen `DATA` zapis, a ne postoji odgovarajući `ACKED` zapis;
-- dnevnik je izvor istine, a indeks je samo izvedeni indeks.
+- the log is read sequentially from the beginning;
+- the index is rebuilt exclusively from records in the log;
+- at the first incomplete record or record with an invalid CRC, that record and all following content are treated as an invalid tail and discarded (the log is truncated at the start of that record);
+- a message is pending if its `DATA` record exists and its corresponding `ACKED` record does not;
+- the log is the source of truth; the index is derived from it.
 
-## 9. Dodela `messageId`
 
-`messageId` je 64-bitni rastući broj za svaki red.
+## 9. `messageId` Assignment
 
-Pri pokretanju Original računa:
+`messageId` is a 64-bit increasing number for each queue.
 
-`nextId = max(maxIdKopije, maxIdLocalLog) + 1`
+At startup, Original calculates:
 
-Ako oba izvora nemaju zapise, prvi `messageId` je 1. Početni broj se ne smanjuje ni pri restartu. Lokalni nepotvrđeni zapisi moraju učestvovati u izračunavanju lokalnog maksimuma.
+`nextId = max(maxIdCopy, maxIdLocalLog) + 1`
 
-## 10. Značenje ACK-a
+If neither source has records, the first `messageId` is 1. The starting number never decreases, including after a restart. Local pending (unacknowledged) records must be included when calculating the local maximum.
 
-`ACK` se šalje tek posle:
+## 10. Meaning of ACK
 
-- uspešnog trajnog upisa poruke u dnevnik;
-- poziva `FlushFileBuffers`;
-- uspešnog povratka flush operacije.
+`ACK` is sent only after:
 
-Duplikat se ne upisuje ponovo. Ako se dokaže da je raniji zapis trajno sačuvan i nepovređen, duplikat dobija ACK. Ako raniji zapis nije pouzdano trajno sačuvan, ACK se ne šalje.
+- a successful durable write of the message to the log;
+- a call to `FlushFileBuffers`;
+- the flush operation returns successfully.
 
-Dizajn v3 na jednom mestu kaže kraće „duplikat takođe vraća ACK". Ugovor zamrzava precizniju formulaciju iz plana: ACK duplikata je dozvoljen samo kada je raniji zapis već trajno sačuvan.
+A duplicate is not written again. If the earlier record is known to have been durably written and remains intact, the duplicate receives an ACK. If the earlier record is not known to have been durably written, no ACK is sent.
 
-## 11. Vlasništvo memorije i prenosa podataka
+Design v3 states more briefly in one place that "a duplicate also receives an ACK." This contract adopts the more precise wording from the plan: a duplicate may be acknowledged only if the earlier record has already been durably written.
+
+## 11. Memory Ownership and Data Transfer
 
 `ClientLib.GetMessages`:
 
-- `outMessages` i `outCount` moraju biti validni izlazni pokazivači;
-- uspeli poziv alocira `outMessages` preko `malloc`-stila alokacije;
-- prazan rezultat vraća `outMessages = NULL` i `outCount = 0`;
-- greška vraća isti prazni izlaz;
-- pozivalac mora osloboditi `outMessages` pozivom `FreeMessages(outMessages)`.
+- `outMessages` and `outCount` must be valid output pointers;
+- a successful call allocates `outMessages` using a `malloc`-style allocation;
+- an empty result returns `outMessages = NULL` and `outCount = 0`;
+- an error returns the same empty output;
+- the caller must release `outMessages` by calling `FreeMessages(outMessages)`.
 
-`void*` u Queue i HashMap strukturama služi samo kao opšti pokazivač na vrednost. Vlasništvo se mora eksplicitno definisati na API granici; komponente ne smeju implicitno prebaciti memoriju bez dokumentovanog realloc/free protokola.
+`void*` in the Queue and HashMap structures is only a generic pointer to a value. Ownership must be explicitly defined at the API boundary; components must not implicitly transfer memory without a documented realloc/free protocol.
 
-Prenos `queueName` između komponenti mora kopirati ime u vlastiti bafer. `QueueNameBody` i predloženi wire format ne smeju zameniti vlasnički ugovor i ownership komponenti.
+Transferring `queueName` between components must copy the name into the receiving component's own buffer. `QueueNameBody` and the proposed wire format do not replace the ownership contract between components.
 
-## 12. Otvorena pitanja
+## 12. Open Questions
 
-1. Konkretan format `CONNECT`, `PAIR_HELLO`, `CONNECT_REPLY` i `PAIR_HELLO_REPLY` je predlog i čeka odobrenje.
-2. `RESPONSE` je u `Protocol.h` definisan kao `count uint16` pa `isLast uint8`; u ovom ugovoru je taj redosled usvojen kao predlog i čeka odobrenje.
-3. Mehanizam porta koristi anonimni pipe: handle se prosleđuje procesu kroz komandnu liniju, a `QueueProc` upisuje stvarni port kao 2 bajta, big-endian. `Master` čeka do `QUEUE_PROC_READY_TIMEOUT_MS`. **PREDLOG — ČEKA ODOBRENJE.**
-4. Format dnevnika iz odeljka 8 usklađen je sa `LogFormat.h`; B treba da potvrdi da je prihvaćen u ugovoru.
-5. Odakle treba slati `BUSY` dok traje integrity update? Trenutni predlog otvara port za uređaje tek po završetku update-a, pa `Original-QueueProc` pre toga ne može da odgovori uređaju. Odluka je otvorena za A i B:
-   - **(a)** `Original-QueueProc` sluša od starta, ali do završetka update-a na svaki zahtev uređaja odgovara samo sa `BUSY`. Prednost: `OriginalMaster` ne mora da posreduje u `BUSY` odgovorima. Mana: port procesa postaje dostupan pre nego što je red sinhronizovan.
-   - **(b)** `OriginalMaster` ne vraća `CONNECT_REPLY` dok proces ne prijavi da je sinhronizovan; dok čeka, `BUSY` šalje `OriginalMaster`. Prednost: uređaji ne dobijaju port pre spremnosti reda. Mana: Master mora da prati sinhronizaciju i odgovara na ponovljene zahteve dok čeka.
-6. CRC-32 (IEEE 802.3) iz formata dnevnika implementira se u `Common` u Koraku 1. Potvrditi da planirana implementacija odgovara ovom formatu.
-7. `PortBody` za `CONNECT_REPLY` sadrži samo port i nema statusno polje. Predlog je da se greške prijave porukom `ERROR_MSG`; potvrditi da je to željeno ponašanje.
+1. The concrete formats of `CONNECT`, `PAIR_HELLO`, `CONNECT_REPLY`, and `PAIR_HELLO_REPLY` are proposals pending approval.
+2. `Protocol.h` defines `RESPONSE` as `count uint16` followed by `isLast uint8`; this contract adopts that order as a proposal pending approval.
+3. The port mechanism uses an anonymous pipe: the handle is passed to the process on the command line, and `QueueProc` writes the actual port as 2 bytes, big-endian. `Master` waits up to `QUEUE_PROC_READY_TIMEOUT_MS`. **PROPOSAL — AWAITING APPROVAL.**
+4. The log format in Section 8 is aligned with `LogFormat.h`; B must confirm that it is accepted in the contract.
+5. Where should `BUSY` be sent during the integrity update? The current proposal opens the device port only after the update completes, so `Original-QueueProc` cannot respond to a device before then. A and B have not yet decided:
+   - **(a)** `Original-QueueProc` listens from startup but responds to every device request with `BUSY` until the update completes. Advantage: `OriginalMaster` does not need to relay `BUSY` responses. Disadvantage: the process port becomes available before the queue is synchronized.
+   - **(b)** `OriginalMaster` withholds `CONNECT_REPLY` until the process reports that it is synchronized; while waiting, `OriginalMaster` sends `BUSY`. Advantage: devices do not receive a port before the queue is ready. Disadvantage: Master must track synchronization and respond to repeated requests while waiting.
+6. CRC-32 (IEEE 802.3) from the log format will be implemented in `Common` in Step 1. Confirm that the planned implementation matches this format.
+7. `PortBody` for `CONNECT_REPLY` contains only the port and has no status field. The proposal is to report errors using `ERROR_MSG`; confirm that this behavior is desired.
 
-## Tabela odobrenja
+## Approvals
 
-| Odluka | A | B | Datum |
+| Decision | A | B | Date |
 |---|---|---|---|
-| Ugovor okvira i tipova poruka | ☐ | ☐ | |
-| Format tela kontrolnih poruka | ☐ | ☐ | |
-| Oznaka i redosled integrity paketa | ☐ | ☐ | |
-| Format dnevnika i pravilo odsijecanja repa | ☐ | ☐ | |
-| Datum zamrzavanja | ☐ | ☐ | |
+| Frame and message-type contract | [ ] | [ ] | |
+| Control-message body format | [ ] | [ ] | |
+| Integrity-batch marker and ordering | [ ] | [ ] | |
+| Log format and tail-truncation rule | [ ] | [ ] | |
+| Freeze date | [ ] | [ ] | |

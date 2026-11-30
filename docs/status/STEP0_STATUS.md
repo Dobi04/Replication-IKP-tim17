@@ -1,92 +1,92 @@
-# Korak 0 - stanje repozitorijuma
+# Step 0 - Repository Status
 
-Datum analize: 2026-11-29
+Analysis date: 2026-11-29
 
-## 1. Struktura repozitorijuma
+## 1. Repository Structure
 
-Solution `Replication.sln` sadrži 14 projekata:
+The `Replication.sln` solution contains 14 projects:
 
-| Grupa | Projekti |
+| Group | Projects |
 |---|---|
-| Biblioteke (A) | `Common`, `Net`, `ClientLib` |
-| Biblioteke (B) | `DataStructures`, `Storage` |
-| Aplikacije (A) | `OriginalMaster`, `OriginalQueueProc`, `StressTests` |
-| Aplikacije (B) | `KopijaMaster`, `KopijaQueueProc` |
-| Testovi (A) | `Protocol.Tests` |
-| Testovi (B) | `DataStructures.Tests`, `Storage.Tests` |
+| Libraries (A) | `Common`, `Net`, `ClientLib` |
+| Libraries (B) | `DataStructures`, `Storage` |
+| Applications (A) | `OriginalMaster`, `OriginalQueueProc`, `StressTests` |
+| Applications (B) | `CopyMaster`, `CopyQueueProc` |
+| Tests (A) | `Protocol.Tests` |
+| Tests (B) | `DataStructures.Tests`, `Storage.Tests` |
 | Simulator (B) | `DeviceSimulator` |
 
-`DeviceSimulator` je u tabeli vlasništva naveden kao B. U solution je vlasniku radi pregledne klasifikacije izvedena kao B.
+`DeviceSimulator` is assigned to B in the ownership table. It is also classified under B in the solution for clarity.
 
-### ProjectReference zavisnosti
+### ProjectReference Dependencies
 
-| Projekat | Zavisnosti |
+| Project | Dependencies |
 |---|---|
 | `Net` | `Common` |
 | `Storage` | `Common`, `DataStructures` |
 | `ClientLib` | `Common`, `Net` |
 | `OriginalMaster` | `Common`, `DataStructures`, `Net` |
-| `KopijaMaster` | `Common`, `DataStructures`, `Net` |
+| `CopyMaster` | `Common`, `DataStructures`, `Net` |
 | `OriginalQueueProc` | `Common`, `DataStructures`, `Net`, `Storage` |
-| `KopijaQueueProc` | `Common`, `DataStructures`, `Net`, `Storage` |
+| `CopyQueueProc` | `Common`, `DataStructures`, `Net`, `Storage` |
 | `DeviceSimulator` | `Common`, `ClientLib` |
 | `Protocol.Tests` | `Common` |
 | `DataStructures.Tests` | `DataStructures` |
 | `Storage.Tests` | `Storage`, `DataStructures`, `Common` |
 | `StressTests` | `ClientLib`, `Common`, `Net` |
-| `Common` i `DataStructures` | nema `ProjectReference` zavisnosti |
+| `Common` and `DataStructures` | no `ProjectReference` dependencies |
 
-## 2. x64 Debug build
+## 2. x64 Debug Build
 
-Izvršena komanda:
+Command run:
 
 ```powershell
 & "C:\Program Files\Microsoft Visual Studio\18\MSBuild\Current\Bin\MSBuild.exe" Replication.sln /m /t:Build /p:Configuration=Debug /p:Platform=x64
 ```
 
-Rezultat: **Build succeeded**, 0 grešaka, 26 upozorenja.
+Result: **Build succeeded**, 0 errors, 26 warnings.
 
-## 3. Greške i upozorenja
+## 3. Errors and Warnings
 
-| Projekat | Fajl | Opis | Vlasnik |
+| Project | File | Description | Owner |
 |---|---|---|---|
-| `Common` | `src\lib\Common\Protocol.cpp` | C4100: 12 neiskorišćenih parametara u stub/prototip funkcija | A |
-| `ClientLib` | linkovanje `Net.lib` i `Common.lib` | LNK4006: ranije su se duplo definisali ByteOrder i Protocol simboli; prenos `Common.lib` kroz `Net` je sada isključen, pa se LNK4006 više ne javlja | A |
+| `Common` | `src\lib\Common\Protocol.cpp` | C4100: 12 unused parameters in stub/prototype functions | A |
+| `ClientLib` | linking `Net.lib` and `Common.lib` | LNK4006: ByteOrder and Protocol symbols were previously defined twice; automatic propagation of `Common.lib` through `Net` is now disabled, so LNK4006 no longer occurs | A |
 
-Završno: `Build succeeded`, 0 grešaka, 12 C4100 upozorenja. U `Protocol.cpp` ostaje 12 stub funkcijskih parametara; C4100 se rešava u Koraku 1 implementacijom Protocol-a.
+Final result: `Build succeeded`, 0 errors, 12 C4100 warnings. Twelve stub function parameters remain in `Protocol.cpp`; C4100 will be resolved in Step 1 when Protocol is implemented.
 
-## 4. Potvrđene poznate greške
+## 4. Confirmed Known Issues
 
-### 4.1 Potpisi `ClientLib`
+### 4.1 `ClientLib` Signatures
 
-**Potvrđeno.**
+**Confirmed.**
 
-`ClientLib.h` deklariše `Connect(const char*)`, `SendMessage(const void*, int)` i `GetMessages(void**, int*)`, dok `ClientLib.cpp` ima:
+`ClientLib.h` declares `Connect(const char*)`, `SendMessage(const void*, int)`, and `GetMessages(void**, int*)`, while `ClientLib.cpp` has:
 
-- `Connect(char*)` umesto `Connect(const char*)`;
-- `SendMessage(void*, int)` umesto `SendMessage(const void*, int)`;
-- `GetMessages(/* TODO */)` bez implementacije i bez ispravnih output parametara.
+- `Connect(char*)` instead of `Connect(const char*)`;
+- `SendMessage(void*, int)` instead of `SendMessage(const void*, int)`;
+- `GetMessages(/* TODO */)` with no implementation and incorrect output parameters.
 
-Finalni javni potpis ostaje `bool` za `Connect`, `SendMessage` i `GetMessages`, a `GetMessages` alocira niz i vraća ga putem `void** outMessages`, broj stavki putem `int* outCount`. Pozivalac oslobađa rezultat pozivom `FreeMessages(void* messages)`. Povratni tip `bool` je konačan za Korak 0 i fazu 3; prelazak na detaljnije kodove grešaka nije deo ove faze i ne menja potpis bez javne odluke.
+The final public return type remains `bool` for `Connect`, `SendMessage`, and `GetMessages`. `GetMessages` allocates an array and returns it through `void** outMessages`, and returns the item count through `int* outCount`. The caller releases the result by calling `FreeMessages(void* messages)`. The `bool` return type is final for Step 0 and Phase 3; switching to more detailed error codes is outside this phase and does not change the signature without a public decision.
 
 ### 4.2 `PendingQueue`
 
-**Potvrđeno.**
+**Confirmed.**
 
-`PendingQueue.h` čuva samo `uint64_t messageId` kroz `Add/Remove`. Nema polja za `DataBody` i ne čuva `deviceNumber`, `current`, `voltage` niti `power`. Implementacija u `PendingQueue.cpp` je TODO placeholder.
+`PendingQueue.h` stores only `uint64_t messageId` through `Add/Remove`. It has no `DataBody` field and does not store `deviceNumber`, `current`, `voltage`, or `power`. The implementation in `PendingQueue.cpp` is a TODO placeholder.
 
-Poznata ograničenja privremene implementacije: pending red je fiksan niz od 64 elementa, koristi linearnu pretragu, nema FIFO garanciju pri `Get(index)` i nema zaključavanje. To je privremena implementacija za Korak 0. U Koraku 3 zamenjuje se FIFO redom i mapom po `messageId`, uz zaštitu preko `Sync.h`. Kapacitet 64 mora da se prevaziđe u Koraku 4 zbog vraćanja nepotvrđenih poruka iz `LocalLog` posle restarta.
+Known limitations of the temporary implementation: the pending queue is a fixed array of 64 elements, uses linear search, does not guarantee FIFO order for `Get(index)`, and has no locking. This is a temporary implementation for Step 0. In Step 3 it will be replaced by a FIFO queue and a map keyed by `messageId`, protected by `Sync.h`. The capacity of 64 must be exceeded in Step 4 to restore pending (unacknowledged) messages from `LocalLog` after a restart.
 
-## 5. TODO i placeholder testovi
+## 5. TODOs and Placeholder Tests
 
-- Ukupan broj `.cpp` fajlova u repozitorijumu: **49**.
-- `.cpp` fajlova koji sadrže barem jedan `TODO`: **49**.
-- Mogu se smatrati širokim placeholder/skeleton skupom jer svi `.cpp` fajlovi sadrže TODO marker ili TODO placeholder komentare.
-- Testova sa `ASSERT_TRUE(true)`: **11**.
+- Total `.cpp` files in the repository: **49**.
+- `.cpp` files containing at least one `TODO`: **49**.
+- This is a broad placeholder/skeleton set because every `.cpp` file contains a TODO marker or TODO placeholder comments.
+- Tests containing `ASSERT_TRUE(true)`: **11**.
 
-### Tabela placeholder testova
+### Placeholder Test Table
 
-| Fajl | Vlasnik | Zamenjuje u koraku |
+| File | Owner | Replaced in step |
 |---|---|---|
 | `tests/Protocol.Tests/ByteOrderTests.cpp` | A | Korak 1 |
 | `tests/Protocol.Tests/FrameTests.cpp` | A | Korak 1 |
@@ -100,43 +100,43 @@ Poznata ograničenja privremene implementacije: pending red je fiksan niz od 64 
 | `tests/StressTests/ThroughputTest.cpp` | A | Korak 7 |
 | `tests/StressTests/IntegrityUpdateTest.cpp` | A | Korak 7 |
 
-Ova lista obuhvata svih 11 testova sa `ASSERT_TRUE(true)`. Ne menjaju se u ovoj fazi.
+This list includes all 11 tests with `ASSERT_TRUE(true)`. They are not changed in this phase.
 
-## 6. Otvoreni blokeri
+## 6. Open Blockers
 
-| Bloker | Projekat/fajl | Vlasnik | Plan |
+| Blocker | Project/file | Owner | Plan |
 |---|---|---|---|
-| Duplo definisani simboli `ByteOrder`/`Protocol` u linkovanju | `Common`, `Net`, `ClientLib` | A | Ostaje uočen bloker pre sledeće faze; poslednji build je bez upozorenja i duplikati nisu ponovili se |
-| Većina implementacija je TODO skeleton | komponente svih članova | A i B | Ne ispraviti van domena |
+| Duplicate `ByteOrder`/`Protocol` symbols during linking | `Common`, `Net`, `ClientLib` | A | Remains a known blocker before the next phase; the latest build has no warnings and the duplicate symbols have not recurred |
+| Most implementations are TODO skeletons | Components owned by both members | A and B | Do not fix outside the task scope |
 
-## 7. Rezultat Faze 3
+## 7. Phase 3 Results
 
-U Fazi 3 ispravke su primenjene samo u vlasničkom delu člana A:
+In Phase 3, fixes were applied only to files owned by Member A:
 
-| Stavka | Build posle izmene | Test | Commit |
+| Item | Build after change | Test | Commit |
 |---|---|---|---|
-| Potpisi i stub `ClientLib` | uspešan, 14 upozorenja, 0 grešaka | build celog solutiona | `31078e8 fix(clientlib): align public signatures and add empty stub` |
-| `PendingQueue` čuva ceo `DataBody` | uspešan, 0 upozorenja, 0 grešaka | build celog solutiona | `4927e48 fix(queueproc): store full DataBody in PendingQueue` |
-| `Sync.h` i stvarni testovi | uspešan, 0 upozorenja, 0 grešaka | `Protocol.Tests`: svi testovi prošli | `d700195 feat(common): add Win32 Sync wrappers and tests` |
+| `ClientLib` signatures and stub | succeeded, 14 warnings, 0 errors | full solution build | `31078e8 fix(clientlib): align public signatures and add empty stub` |
+| `PendingQueue` stores the complete `DataBody` | succeeded, 0 warnings, 0 errors | full solution build | `4927e48 fix(queueproc): store full DataBody in PendingQueue` |
+| `Sync.h` and real tests | succeeded, 0 warnings, 0 errors | `Protocol.Tests`: all tests passed | `d700195 feat(common): add Win32 Sync wrappers and tests` |
 
-Izvršeni stvarni testovi u `Protocol.Tests`:
+Real tests run in `Protocol.Tests`:
 
-- `SyncTwoThreadsIncrementCounter`: `PASS` sa tačnim rezultatom `200000`;
+- `SyncTwoThreadsIncrementCounter`: `PASS` with the exact result `200000`;
 - `SyncEventTimeoutAndSignal`: `PASS`;
 - `SyncThreadJoinWaitsForCompletion`: `PASS`.
 
-## 8. Završni rezultat
+## 8. Final Results
 
-Posle faze B izvršen je celosolution `Clean + Rebuild` za x64 Debug:
+After Phase B, a full-solution `Clean + Rebuild` was run for x64 Debug:
 
-- Rezultat: **Build succeeded**;
-- Greške: **0**;
-- Upozorenja: **12**;
-- Upozorenja su svih 12 C4100 iz stub parametara u `src/lib/Common/Protocol.cpp`;
-- LNK4006 upozorenja nisu ponovila se posle isključenja automatskog prenosa `Common.lib` kroz `Net.vcxproj`.
-- C4100 se rešava u Koraku 1 zajedno sa implementacijom Protocol-a, ne u Koraku 0.
+- Result: **Build succeeded**;
+- Errors: **0**;
+- Warnings: **12**;
+- All 12 warnings are C4100 warnings from stub parameters in `src/lib/Common/Protocol.cpp`;
+- LNK4006 warnings did not recur after automatic propagation of `Common.lib` through `Net.vcxproj` was disabled.
+- C4100 will be resolved in Step 1 together with the Protocol implementation, not in Step 0.
 
-Pokrenut je `Protocol.Tests`:
+`Protocol.Tests` was run:
 
 - `FrameHeaderSerialization`: PASS;
 - `Uint32BigEndian`: PASS;
@@ -144,10 +144,10 @@ Pokrenut je `Protocol.Tests`:
 - `SyncEventTimeoutAndSignal`: PASS;
 - `SyncThreadJoinWaitsForCompletion`: PASS.
 
-Rebuild` za x64 Debug:
+The x64 Debug `Rebuild` result:
 
-- Rezultat: **Build succeeded**;
-- Greške: **0**;
-- Upozorenja: **12 C4100**;
-- LNK4006 upozorenja: **nisu ponovila se**;
-- `Protocol.Tests`: završni executable porodi 5 `PASS` rezultata.
+- Result: **Build succeeded**;
+- Errors: **0**;
+- Warnings: **12 C4100**;
+- LNK4006 warnings: **did not recur**;
+- `Protocol.Tests`: the final executable produced 5 `PASS` results.

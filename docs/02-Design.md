@@ -1,180 +1,190 @@
-# PROJEKAT 17 · DOKUMENTACIJA
+# PROJECT 17 · DOCUMENTATION
 
-# Dizajn sistema
+# System Design
 
-*Dijagram komponenti i komunikacija između računara Original i Kopija*
+*Component diagram and communication between the Original and Copy (called "Kopija" in the Serbian assignment) computers*
 
-## Dijagram komponenti i komunikacija
+## Component and Communication Diagram
 
 ``` mermaid
 flowchart LR
-    subgraph O["RAČUNAR 1 — ORIGINAL"]
-        C["Uređaj / klijent + ClientLib<br/>Javni interfejs: Connect(), SendMessage() i GetMessages()."]
-        OM["OriginalMaster · TCP :5000<br/>Upravlja procesima redova; pronalazi postojeći proces ili pokreće novi."]
-        OQ["Original-QueueProc A<br/>Prima merenja, dodeljuje messageId i čuva nepotvrđene poruke u lokalnom redu."]
-        C -->|"1. CONNECT / zahtev za port"| OM
-        OM -->|"2. veza sa procesom reda"| OQ
+    subgraph O["COMPUTER 1 — ORIGINAL"]
+        C["Device / client + ClientLib<br/>Public interface: Connect(), SendMessage(), and GetMessages()."]
+        OM["OriginalMaster · TCP :5000<br/>Manages queue processes; finds an existing process or starts a new one."]
+        OQ["Original-QueueProc A<br/>Receives measurements, assigns messageId, and stores pending (unacknowledged) messages in a local queue."]
+        C -->|"1. CONNECT / request for a port"| OM
+        OM -->|"2. connection to the queue process"| OQ
         C -->|"DEVICE_DATA"| OQ
     end
 
-    subgraph K["RAČUNAR 2 — KOPIJA"]
-        KM["KopijaMaster · TCP :6000<br/>Pronalazi ili pokreće proces para za traženi red."]
-        KQ["Kopija-QueueProc A<br/>Prepoznaje duplikate, trajno čuva poruke i šalje ACK potvrdu."]
-        KM -->|"pokretanje / port procesa"| KQ
+    subgraph K["COMPUTER 2 — COPY"]
+        KM["CopyMaster · TCP :6000<br/>Finds or starts the paired process for the requested queue."]
+        KQ["Copy-QueueProc A<br/>Detects duplicates, durably writes messages, and sends ACK."]
+        KM -->|"start process / process port"| KQ
     end
 
-    OQ <-->|"4. direktna TCP veza<br/>DATA → Kopija<br/>ACK → Original<br/>GET_MESSAGES / RESPONSE"| KQ
+    OQ <-->|"4. direct TCP connection<br/>DATA -> Copy<br/>ACK -> Original<br/>GET_MESSAGES / RESPONSE"| KQ
     OQ -->|"3. PAIR_HELLO"| KM
 ```
 
-**Ključno pravilo:** Original uklanja poruku iz reda tek nakon ACK
-potvrde da je Kopija trajno sačuvala poruku.
+**Key rule:** Original removes a message from the queue only after an ACK
+confirms that Copy has durably written the message.
 
 ------------------------------------------------------------------------
 
-# Komponente i obrazloženje
+# Components and Rationale
 
-*Uloge komponenti, inicijalna sinhronizacija i oporavak veze*
+*Component roles, initial synchronization, and connection recovery*
 
   -----------------------------------------------------------------------
-  Komponenta                          Opis
+  Component                           Description
   ----------------------------------- -----------------------------------
-  **Uređaj / klijent i ClientLib**    Klijent koristi biblioteku
-                                      ClientLib za komunikaciju sa
-                                      sistemom. Biblioteka obezbeđuje
-                                      funkcije `Connect`, `SendMessage` i
-                                      `GetMessages`. Pri povezivanju
-                                      kontaktira OriginalMaster, dobija
-                                      port procesa reda, a zatim otvara
-                                      TCP vezu ka tom procesu.
+  **Device / client and ClientLib**   The client uses ClientLib to
+                                      communicate with the system. The
+                                      library provides `Connect`,
+                                      `SendMessage`, and `GetMessages`.
+                                      When connecting, it contacts
+                                      OriginalMaster, receives the queue
+                                      process port, and opens a TCP
+                                      connection to that process.
 
-  **OriginalMaster**                  Kontrolni proces na računaru
-                                      Original sluša na portu 5000 i vodi
-                                      registar aktivnih procesa redova.
-                                      Za zahtevani red vraća port
-                                      postojećeg procesa ili pokreće novi
+  **OriginalMaster**                  The control process on the Original
+                                      computer listens on port 5000 and
+                                      maintains a registry of active
+                                      queue processes. For a requested
+                                      queue, it returns the port of an
+                                      existing process or starts a new
                                       Original-QueueProc.
 
-  **Original-QueueProc**              Za svaki red postoji zaseban OS
-                                      proces. On prima i proverava
-                                      merenja, dodeljuje messageId i
-                                      stavlja poruke u lokalni red
-                                      čekanja. Poruke šalje procesu para
-                                      na kopiji, ali ih ne uklanja dok ne
-                                      stigne potvrda ACK.
+  **Original-QueueProc**              Each queue has a separate OS
+                                      process. It receives and validates
+                                      measurements, assigns messageId,
+                                      and adds messages to a local
+                                      pending queue. It sends messages
+                                      to its paired process on Copy, but
+                                      does not remove them until an ACK
+                                      is received.
 
-  **KopijaMaster**                    Kontrolni proces na računaru Kopija
-                                      sluša na portu 6000. Kada primi
-                                      PAIR_HELLO, pronalazi odgovarajući
-                                      proces reda ili ga pokreće ako ne
-                                      postoji, a zatim vraća njegov port.
+  **CopyMaster**                      The control process on the Copy
+                                      computer listens on port 6000.
+                                      When it receives PAIR_HELLO, it
+                                      finds or starts the corresponding
+                                      queue process and returns its port.
 
-  **Kopija-QueueProc**                Za svaki red postoji zaseban proces
-                                      koji prima poruke od svog para na
-                                      Originalu. Proverava messageId,
-                                      trajno čuva nove poruke i šalje ACK
-                                      tek nakon upisa. Duplikat ne
-                                      upisuje ponovo, ali za njega takođe
-                                      vraća ACK.
+  **Copy-QueueProc**                  Each queue has a separate process
+                                      that receives messages from its
+                                      paired process on Original. It
+                                      checks messageId, durably writes
+                                      new messages, and sends ACK only
+                                      after the write. It does not write
+                                      a duplicate again, but still sends
+                                      an ACK for it.
 
-  **Veza između procesa**             Master procesi služe za
-                                      pronalaženje i pokretanje procesa,
-                                      a ne za prenos merenja. Nakon
-                                      uparivanja uspostavlja se direktna
-                                      TCP veza između Original-QueueProc
-                                      i Kopija-QueueProc. Njome se
-                                      prenose DATA, ACK i zahtevi za
-                                      preuzimanje poruka.
+  **Connection between processes**    Master processes find and start
+                                      processes; they do not route
+                                      measurements. After pairing, a
+                                      direct TCP connection is
+                                      established between
+                                      Original-QueueProc and
+                                      Copy-QueueProc. DATA, ACK, and
+                                      requests to retrieve messages
+                                      travel over this connection.
 
-  **Integrity update pri pokretanju** Pri startu Original-QueueProc
-                                      poziva GetMessages i od kopije
-                                      preuzima sve prethodno sačuvane
-                                      poruke; tek po završetku
-                                      sinhronizacije otvara port za
-                                      uređaje.
+  **Integrity update at startup**    At startup, Original-QueueProc
+                                      calls GetMessages and retrieves
+                                      all previously stored messages
+                                      from Copy. It opens the device
+                                      port only after synchronization
+                                      is complete.
 
-  **Prekid i ponovno uspostavljanje   Ako se TCP veza prekine,
-  veze**                              nepotvrđene poruke ostaju u redu i
-                                      šalju se ponovo nakon povezivanja;
-                                      kopija prepoznaje već primljene
-                                      poruke pomoću messageId i ne
-                                      upisuje duplikate ponovo.
+  **Connection loss and recovery**   If the TCP connection is lost,
+                                      pending (unacknowledged) messages
+                                      remain in the queue and are resent
+                                      after reconnection. Copy detects
+                                      previously received messages by
+                                      messageId and does not write
+                                      duplicates again.
   -----------------------------------------------------------------------
 
 ------------------------------------------------------------------------
 
-# Unutrašnji dizajn i protokol
+# Internal Design and Protocol
 
-*Organizacija niti, sinhronizacija, oporavak, format poruka i
-testiranje*
+*Thread organization, synchronization, recovery, message format, and
+testing*
 
-## Original-QueueProc --- niti i strukture
+## Original-QueueProc --- Threads and Data Structures
 
-Proces koristi jednu accept nit za prijem konekcija, po jednu radnu nit
-za svakog povezanog uređaja, zasebnu sender nit za slanje Kopiji i ACK
-nit za prijem potvrda. Merenja se smeštaju u FIFO pendingQueue; mapa
-prati stanje i ID-jeve. Kritične sekcije štite red, mapu i brojač.
+The process uses one accept thread to receive connections, one worker
+thread for each connected device, a separate sender thread to send to
+Copy, and an ACK thread to receive acknowledgements. Measurements are
+stored in the FIFO `pendingQueue`; a map tracks their state and IDs.
+Critical sections protect the queue, map, and counter.
 
-U testu sa 100 istovremeno povezanih uređaja očekuje se 103 niti u
-Original-QueueProc: 100 radnih + 3 servisne (accept, sender i ACK).
+With 100 devices connected simultaneously, Original-QueueProc is
+expected to use 103 threads: 100 workers and 3 service threads (accept,
+sender, and ACK).
 
-## Kopija-QueueProc --- prijem i grupni upis
+## Copy-QueueProc --- Receiving and Batched Writes
 
-Receiver nit prima DATA okvire i prosleđuje ih Writer niti. Writer
-proverava indeks ID-jeva i grupiše pristigle nove poruke (najviše 64, u
-skladu sa prozorom slanja). Grupu upisuje u append-only dnevnik, poziva
-FlushFileBuffers jednom za celu grupu, pa tek nakon uspešnog flush-a
-šalje ACK za svaku poruku iz grupe.
+The receiver thread receives DATA frames and forwards them to the writer
+thread. The writer checks the ID index and groups newly received
+messages (up to 64, matching the send window). It writes each batch to
+the append-only log and calls `FlushFileBuffers` once for the entire
+batch. Only after the flush succeeds does it send an ACK for each
+message in the batch.
 
-Ako upis ili flush ne uspe, ACK se ne šalje. Duplikat se ne upisuje
-ponovo; ACK se ponovo šalje samo za već trajno sačuvanu poruku. Indeks
-se pri startu obnavlja čitanjem dnevnika.
+If the write or flush fails, no ACK is sent. A duplicate is not written
+again; an ACK is resent only for a message that was already durably
+written. The index is rebuilt from the log at startup.
 
-## ID poruke i oporavak nakon restarta
+## Message ID and Recovery After Restart
 
-messageId je 64-bitni rastući broj za svaki red. Pri pokretanju Original
-učitava najveći ID iz oba izvora:
+`messageId` is a 64-bit increasing number for each queue. At startup,
+Original loads the greatest ID from both sources:
 
-1.  Poruka preuzetih sa Kopije tokom integrity update-a.
-2.  Sopstvenog lokalnog dnevnika, uključujući nepotvrđene poruke koje
-    Kopija još nema.
+1. Messages retrieved from Copy during the integrity update.
+2. Its own local log, including pending (unacknowledged) messages that
+   Copy does not yet have.
 
-Sledeći ID je:
+The next ID is:
 
-`max(maxID_kopije, maxID_lokalni) + 1`
+`max(maxID_copy, maxID_local) + 1`
 
-Ako oba izvora nemaju poruke, počinje od 1. Pending poruke iz lokalnog
-dnevnika vraćaju se u red za slanje. Port za uređaje otvara se tek nakon
-sinhronizacije i obnove brojača.
+If neither source has messages, numbering starts at 1. Pending messages
+from the local log are returned to the send queue. The device port is
+opened only after synchronization and counter recovery are complete.
 
-## Integrity update u paketima
+## Integrity Update in Batches
 
-Kopija vraća ranije sačuvane poruke u paketima od najviše 500 zapisa, uz
-oznaku poslednjeg paketa. Original ih smešta u recovery bafer, odnosno
-staging fajl ako nema dovoljno memorije, i ažurira najveći ID.
+Copy returns previously stored messages in batches of at most 500
+records, with a marker for the final batch. Original places them in a
+recovery buffer, or in a staging file if there is not enough memory,
+and updates the greatest ID.
 
-Paketi se obrađuju redom; prijem novih merenja počinje tek kada je
-primljen i obrađen poslednji paket. Uređaji koji se povežu tokom
-sinhronizacije dobijaju BUSY i ponavljaju CONNECT nakon kratke pauze.
-Port reda se otvara tek po završetku update-a.
+Batches are processed in order. New measurements are not accepted until
+the final batch has been received and processed. Devices that connect
+during synchronization receive BUSY and retry CONNECT after a short
+delay. The queue port opens only after the update is complete.
 
-## Portovi i format TCP poruka
+## Ports and TCP Message Format
 
-OriginalMaster sluša na TCP 5000, a KopijaMaster na TCP 6000.
+OriginalMaster listens on TCP port 5000, and CopyMaster listens on TCP
+port 6000.
 
-TCP okvir ima zaglavlje:
+The TCP frame header is:
 
-  Polje           Veličina
+  Field           Size
   ------------- ----------
-  Verzija              1 B
-  Tip                  1 B
-  Dužina tela          4 B
+  Version              1 B
+  Type                 1 B
+  Body length          4 B
 
-Višebajtne vrednosti su big-endian.
+Multi-byte values are big-endian.
 
-**DATA telo sadrži:**
+**The DATA body contains:**
 
-  Polje          Tip         Veličina Jedinica
+  Field          Type        Size     Unit
   -------------- --------- ---------- ----------
   messageId      uint64           8 B ---
   deviceNumber   uint32           4 B ---
@@ -182,40 +192,39 @@ Višebajtne vrednosti su big-endian.
   voltage        float32          4 B V
   power          float32          4 B W
 
-Ukupno telo DATA poruke: **24 B**.
+Total DATA body size: **24 B**.
 
-**ACK telo** sadrži `messageId` (`uint64`, 8 B).
+The **ACK body** contains `messageId` (`uint64`, 8 B).
 
-Maksimalni okvir je 1 MiB; prijem čita sve bajtove okvira.
+The maximum frame size is 1 MiB; the receiver reads all frame bytes.
 
-## Prozor slanja, gašenje i testovi
+## Send Window, Shutdown, and Tests
 
-Original šalje do 64 poruke istovremeno bez ACK-a. Svaki ACK potvrđuje
-pojedinačni messageId; uklanja se samo odgovarajući zapis iz
-pendingQueue.
+Original sends up to 64 messages simultaneously without an ACK. Each
+ACK acknowledges one `messageId`; only the corresponding entry is
+removed from `pendingQueue`.
 
-Graceful shutdown zaustavlja prijem novih klijenata, završava niti i
-zatvara sokete/handle-ove.
+Graceful shutdown stops accepting new clients, joins the threads, and
+closes sockets and handles.
 
-Testirati:
+Test:
 
--   1, 10 i 100 uređaja i 10.000 poruka;
+-   1, 10, and 100 devices and 10,000 messages;
 -   integrity update;
 -   restart;
--   prekid veze;
--   duplikate i ponovni prenos.
+-   connection loss;
+-   duplicates and retransmission.
 
-Meriti propusnost, kašnjenje ACK-a, CPU, RAM, mrežu, broj niti i context
-switch-eve. Posebno uporediti grupni upis/flush sa upisom i flush-om po
-poruci; zabeležiti veličinu grupe i ostvarenu propusnost. Proveriti
-curenje memorije i handle-ova pomoću UMDH i performance counter-a.
+Measure throughput, ACK latency, CPU, RAM, network usage, thread count,
+and context switches. Compare batched write/flush with a write and
+flush per message; record the batch size and achieved throughput.
+Check for memory and handle leaks using UMDH and performance counters.
 
 ------------------------------------------------------------------------
 
-**Napomena:** Veličine paketa, prozora i maksimalnog TCP okvira
-predstavljaju početne projektne vrednosti i proveravaju se stress
-testovima. Grupni flush potvrđuje poruke tek nakon uspešnog trajnog
-upisa.
+**Note:** Batch size, send window, and maximum TCP frame size are initial
+design values and must be validated by stress tests. A batched flush
+acknowledges messages only after the durable write succeeds.
 
-**Implementacija:** C/C++ na Windows-u, Visual Studio i WinSock2.
-Strukture podataka implementiraju se samostalno, bez STL-a.
+**Implementation:** C/C++ on Windows, Visual Studio, and WinSock2. Data
+structures are implemented from scratch, without the STL.

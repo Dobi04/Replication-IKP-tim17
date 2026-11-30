@@ -1,2 +1,2 @@
-# 06-Potencijalna-unapredjenja
+# 06-Potential-Improvements
 TODO

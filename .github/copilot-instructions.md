@@ -54,10 +54,10 @@ Each file has one primary owner. The user is **Member A**.
 Default branch is `main`.
 
 ```text
-main                      ← always buildable, stable; updated only at milestones
- └─ development           ← integration branch; all PRs target here
-     ├─ a/step-<number>-<short-description>
-     └─ b/step-<number>-<short-description>
+main                      (stable, always buildable; updated only at milestones)
+ └─ development           (integration branch; all PRs target here)
+     +- a/step-<number>-<short-description>
+     +- b/step-<number>-<short-description>
 
 ```
 
@@ -73,7 +73,7 @@ main                      ← always buildable, stable; updated only at mileston
 4. Before opening a PR: `git fetch && git merge origin/development` (or rebase, if the user prefers) and verify that the `x64 Debug` build compiles.
 5. Open a Pull Request targeting `development` (not `main`). Include in the description: what was done, what was tested, which files owned by the other member were touched (ideally none), and what B needs to review.
 6. Another person performs the merge after review. You do not merge your own PR or force-push to `main`/`development`.
-7. `development` → `main` happens only at milestones (`M0`–`M5`), via PR, with user confirmation.
+7. `development` -> `main` happens only at milestones (`M0`-`M5`), via PR, with user confirmation.
 
 ### 4.3 Commit Messages
 
@@ -121,7 +121,7 @@ Examples: `feat(common): add Sync.h critical section and event wrappers`, `fix(c
 | 0 | Preparation and contract freeze (build, Git workflow, `Sync.h`, signature fixes, contract document) | `a/step-0-<description>` / `b/step-0-<description>` |
 | 1 | Core libraries (A: `Common`/`Net`; B: data structures/`Storage`) | `a/step-1-<description>` / `b/step-1-<description>` |
 | 2 | Master processes and pairing | `a/step-2-<description>` / `b/step-2-<description>` |
-| 3 | Walking skeleton: `DATA` → `ACK` | `a/step-3-<description>` / `b/step-3-<description>` |
+| 3 | Walking skeleton: `DATA` -> `ACK` | `a/step-3-<description>` / `b/step-3-<description>` |
 | 4 | Reliability and performance (window 64, retry, `LocalLog`, batch write) | `a/step-4-<description>` / `b/step-4-<description>` |
 | 5 | Integrity update and `GetMessages` | `a/step-5-<description>` / `b/step-5-<description>` |
 | 6 | Graceful shutdown and leaks | `a/step-6-<description>` / `b/step-6-<description>` |
@@ -129,4 +129,4 @@ Examples: `feat(common): add Sync.h critical section and event wrappers`, `fix(c
 | 8 | Documentation | `a/step-8-<description>` / `b/step-8-<description>` |
 | 9 | Finalization and defense | `a/step-9-<description>` / `b/step-9-<description>` |
 
-**Milestones:** `M0` (build + frozen contract), `M1` (`Connect` to pair), `M2` (`DATA`→`ACK`, 100 messages), `M3` (10×1000 with disconnect/restart), `M4` (integrity update), `M5` (shutdown, UMDH, stress).
+**Milestones:** `M0` (build + frozen contract), `M1` (`Connect` to pair), `M2` (`DATA` -> `ACK`, 100 messages), `M3` (10 x 1000 with disconnect/restart), `M4` (integrity update), `M5` (shutdown, UMDH, stress).
