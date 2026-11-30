@@ -14,11 +14,11 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "ClientLib", "src\lib\Client
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OriginalMaster", "src\apps\OriginalMaster\OriginalMaster.vcxproj", "{66666666-6666-6666-6666-666666666666}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "KopijaMaster", "src\apps\KopijaMaster\KopijaMaster.vcxproj", "{77777777-7777-7777-7777-777777777777}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "KopijaMaster", "src\apps\CopyMaster\CopyMaster.vcxproj", "{77777777-7777-7777-7777-777777777777}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "OriginalQueueProc", "src\apps\OriginalQueueProc\OriginalQueueProc.vcxproj", "{88888888-8888-8888-8888-888888888888}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "KopijaQueueProc", "src\apps\KopijaQueueProc\KopijaQueueProc.vcxproj", "{99999999-9999-9999-9999-999999999999}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "KopijaQueueProc", "src\apps\CopyQueueProc\CopyQueueProc.vcxproj", "{99999999-9999-9999-9999-999999999999}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "DeviceSimulator", "src\apps\DeviceSimulator\DeviceSimulator.vcxproj", "{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}"
 EndProject
