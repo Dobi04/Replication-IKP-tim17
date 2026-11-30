@@ -1,4 +1,4 @@
-# Copilot Instructions — IKP Project 17 (Replication: Original and Kopija)
+# Copilot Instructions — IKP Project 17 (Replication: Original and Copy)
 
 This file is saved as `.github/copilot-instructions.md` and applies to **ALL** tasks in this repository.
 Read it in full before making any changes. If anything conflicts with the prompt for a specific task, stop and ask — do not guess.
@@ -6,14 +6,14 @@ Read it in full before making any changes. If anything conflicts with the prompt
 ## 1. Project Context
 
 * Two-person team: **A** (owner of this work, the user interacting with you) and **B**.
-* System: message replication from the **Original** node to the **Kopija** node.
+* System: message replication from the **Original** node to the **Copy** node.
 * Device/client uses `ClientLib` (`Connect`, `SendMessage`, `GetMessages`).
 * `OriginalMaster` (TCP 5000) discovers/starts `Original-QueueProc` (one OS process per queue).
-* `KopijaMaster` (TCP 6000) discovers/starts `Kopija-QueueProc`.
-* There is a direct TCP connection between `Original-QueueProc` and `Kopija-QueueProc` (`DATA`, `ACK`, `GET_MESSAGES`/`RESPONSE`). Master processes do **NOT** route measurements.
+* `CopyMaster` (TCP 6000) discovers/starts `Copy-QueueProc`.
+* There is a direct TCP connection between `Original-QueueProc` and `Copy-QueueProc` (`DATA`, `ACK`, `GET_MESSAGES`/`RESPONSE`). Master processes do **NOT** route measurements.
 
 
-* **Key rule:** `Original` removes a message from the queue only after receiving `ACK`; `Kopija` sends `ACK` only after durable write and `FlushFileBuffers`.
+* **Key rule:** `Original` removes a message from the queue only after receiving `ACK`; `Copy` sends `ACK` only after durable write and `FlushFileBuffers`.
 * **Reference documents** (in `docs/`; if missing, ask the user — do not invent them):
 * `Projekat_17_Dizajn_v3` (approved design)
 * `IKP_Projekat_Plan_Rada_Tim_17` (work plan and task split)
@@ -29,7 +29,7 @@ Read it in full before making any changes. If anything conflicts with the prompt
 * **Threads and synchronization** strictly via Win32 API (`CreateThread`, `CRITICAL_SECTION`/`SRWLOCK`, `CreateEvent`, `WaitForSingleObject`, etc.). Forbidden: `std::thread`, `std::mutex`, `std::condition_variable`, `std::atomic` as a replacement for synchronization.
 * Everyone uses the shared wrapper `Sync.h` from the `Common` project.
 * **Network protocol:** frame = version (1 B) + type (1 B) + body length (4 B) = 6 B header, big-endian; max body size 1 MiB.
-* **Constants:** `OriginalMaster` 5000, `KopijaMaster` 6000, version 1, send window 64, batch write up to 64, integrity batch up to 500 records.
+* **Constants:** `OriginalMaster` 5000, `CopyMaster` 6000, version 1, send window 64, batch write up to 64, integrity batch up to 500 records.
 * `QueueProc` processes listen on port `0`; `Master` reads the assigned port via an argument or pipe and does not return the port until the process is ready.
 * **No "smart" shortcuts:** Do not change the design v3 architecture without explicit user approval.
 
@@ -39,7 +39,7 @@ Each file has one primary owner. The user is **Member A**.
 
 | Member A (work with the user) | Member B (DO NOT TOUCH without explicit instruction) |
 | --- | --- |
-| `Common` (including `Sync.h`), `Net`, `OriginalMaster`, `OriginalQueueProc`, `ClientLib`, `Protocol.Tests`, TCP framing and ACK window tests | `DataStructures`, `Storage` (`AppendOnlyLog`, `LogIndex`), `KopijaMaster`, `KopijaQueueProc`, `DeviceSimulator`, data structure and storage tests |
+| `Common` (including `Sync.h`), `Net`, `OriginalMaster`, `OriginalQueueProc`, `ClientLib`, `Protocol.Tests`, TCP framing and ACK window tests | `DataStructures`, `Storage` (`AppendOnlyLog`, `LogIndex`), `CopyMaster`, `CopyQueueProc`, `DeviceSimulator`, data structure and storage tests |
 
 **Rules:**
 
@@ -56,15 +56,14 @@ Default branch is `main`.
 ```text
 main                      ← always buildable, stable; updated only at milestones
  └─ development           ← integration branch; all PRs target here
-     ├─ a/korak-0-priprema        ← Member A branch for Step 0
-     ├─ a/korak-1-...             (created only when that step begins)
-     └─ b/korak-...               (Member B branches, do not touch)
+     ├─ a/step-<number>-<short-description>
+     └─ b/step-<number>-<short-description>
 
 ```
 
-* Currently only `main`, `development`, and `a/korak-0-priprema` exist. Do not create branches for future steps in advance. A new branch is created only when the user says a new task is starting.
-* Naming: `a/korak-<number>-<short-description-kebab-case>`, e.g., `a/korak-1-common-net`, `a/korak-2-original-master`.
-* For Member B: prefix `b/`. Fixes within a step: `a/korak-<number>-fix-<description>`.
+* Naming: `a/step-<number>-<short-description>` / `b/step-<number>-<short-description>`, e.g., `a/step-1-common-net`, `a/step-2-original-master`, `b/step-1-data-structures`.
+* Branches created before the English migration (`a/korak-0-priprema`) keep their names.
+* Do not create branches for future steps in advance. A new branch is created only when the user says a new task is starting. Fixes within a step use the same pattern, e.g., `a/step-1-fix-connect`.
 
 ### 4.2 Single-Task Workflow
 
@@ -95,7 +94,7 @@ Examples: `feat(common): add Sync.h critical section and event wrappers`, `fix(c
 
 ## 5. Code Style
 
-* **Code and comment language:** Identifiers in English; short comments in Serbian or English (consistent within a file).
+* **Code and comment language:** All identifiers, file names, comments, documentation, commit messages and PR descriptions are written in English. Chat communication with the user may be in Serbian.
 * Every public function has a short comment: what it does, who owns the memory (allocates/frees), and what it returns on error.
 * **Return values:** Explicit error codes; do not ignore return values of WinSock/Win32 calls.
 * **Memory:** For every `malloc`/`new`, it must be clear where it is freed. No silent leaks.
@@ -117,17 +116,17 @@ Examples: `feat(common): add Sync.h critical section and event wrappers`, `fix(c
 
 ## 8. Step Plan (Reference)
 
-| Step | Focus |
-| --- | --- |
-| 0 | Preparation and contract freeze (build, Git workflow, `Sync.h`, signature fixes, contract document) |
-| 1 | Core libraries (A: `Common`/`Net`; B: data structures/`Storage`) |
-| 2 | Master processes and pairing |
-| 3 | Walking skeleton: `DATA` → `ACK` |
-| 4 | Reliability and performance (window 64, retry, `LocalLog`, batch write) |
-| 5 | Integrity update and `GetMessages` |
-| 6 | Graceful shutdown and leaks |
-| 7 | Stress tests and measurements |
-| 8 | Documentation |
-| 9 | Finalization and defense |
+| Step | Focus | Branch pattern |
+| --- | --- | --- |
+| 0 | Preparation and contract freeze (build, Git workflow, `Sync.h`, signature fixes, contract document) | `a/step-0-<description>` / `b/step-0-<description>` |
+| 1 | Core libraries (A: `Common`/`Net`; B: data structures/`Storage`) | `a/step-1-<description>` / `b/step-1-<description>` |
+| 2 | Master processes and pairing | `a/step-2-<description>` / `b/step-2-<description>` |
+| 3 | Walking skeleton: `DATA` → `ACK` | `a/step-3-<description>` / `b/step-3-<description>` |
+| 4 | Reliability and performance (window 64, retry, `LocalLog`, batch write) | `a/step-4-<description>` / `b/step-4-<description>` |
+| 5 | Integrity update and `GetMessages` | `a/step-5-<description>` / `b/step-5-<description>` |
+| 6 | Graceful shutdown and leaks | `a/step-6-<description>` / `b/step-6-<description>` |
+| 7 | Stress tests and measurements | `a/step-7-<description>` / `b/step-7-<description>` |
+| 8 | Documentation | `a/step-8-<description>` / `b/step-8-<description>` |
+| 9 | Finalization and defense | `a/step-9-<description>` / `b/step-9-<description>` |
 
 **Milestones:** `M0` (build + frozen contract), `M1` (`Connect` to pair), `M2` (`DATA`→`ACK`, 100 messages), `M3` (10×1000 with disconnect/restart), `M4` (integrity update), `M5` (shutdown, UMDH, stress).
