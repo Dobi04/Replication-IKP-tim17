@@ -9,8 +9,8 @@
       <PropertyGroup Label="Globals">
         <VCProjectVersion>17.0</VCProjectVersion>
         <Keyword>Win32Proj</Keyword>
-        <ProjectGuid>{77777777-7777-7777-7777-777777777777}</ProjectGuid>
-        <RootNamespace>KopijaMaster</RootNamespace>
+        <ProjectGuid>{99999999-9999-9999-9999-999999999999}</ProjectGuid>
+        <RootNamespace>CopyQueueProc</RootNamespace>
         <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
       </PropertyGroup>
       <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
@@ -47,10 +47,12 @@
       </ItemDefinitionGroup>
       <ItemGroup>
     <ClCompile Include="main.cpp" />
-    <ClInclude Include="QueueRegistry.h" />
-    <ClCompile Include="QueueRegistry.cpp" />
-    <ClInclude Include="ProcessLauncher.h" />
-    <ClCompile Include="ProcessLauncher.cpp" />
+    <ClInclude Include="ReceiverThread.h" />
+    <ClCompile Include="ReceiverThread.cpp" />
+    <ClInclude Include="WriterThread.h" />
+    <ClCompile Include="WriterThread.cpp" />
+    <ClInclude Include="IntegrityResponder.h" />
+    <ClCompile Include="IntegrityResponder.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\lib\Common\Common.vcxproj">
@@ -63,6 +65,10 @@
     </ProjectReference>
     <ProjectReference Include="..\..\lib\Net\Net.vcxproj">
       <Project>{33333333-3333-3333-3333-333333333333}</Project>
+      <LinkLibraryDependencies>true</LinkLibraryDependencies>
+    </ProjectReference>
+    <ProjectReference Include="..\..\lib\Storage\Storage.vcxproj">
+      <Project>{44444444-4444-4444-4444-444444444444}</Project>
       <LinkLibraryDependencies>true</LinkLibraryDependencies>
     </ProjectReference>
   </ItemGroup>

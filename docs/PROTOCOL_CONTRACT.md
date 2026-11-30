@@ -1,0 +1,198 @@
+# PROTOCOL CONTRACT — Replication IKP Team 17
+
+Status: draft pending freeze
+Members: A and B
+Protocol: version 1
+
+## 1. TCP Frame
+
+Svaki frame ima 6-bajtno zaglavlje i opcionalno telo:
+
+| Field | Size | Encoding |
+|---|---:|---|
+| Version | 1 B | unsigned |
+| Type | 1 B | numeric `MessageType` value |
+| Body length | 4 B | big-endian |
+
+The total header size is 6 B. Multi-byte values in the body and header are transmitted in big-endian order. `float32` is transmitted as IEEE 754 bits, without rounding.
+
+The maximum body length is 1 MiB (`1048576` B). A frame whose body length exceeds the maximum is rejected before the body is read. An incomplete header or body terminates reception and is treated as a connection error.
+
+## 2. Message Types
+
+| Type | Numeric value | Direction | When sent |
+|---|---:|---|---|
+| CONNECT | 1 | Device/ClientLib -> OriginalMaster | Request to connect to a queue name |
+| CONNECT_REPLY | 2 | OriginalMaster -> ClientLib | Master has prepared Original-QueueProc and returns its port |
+| BUSY | 3 | Awaiting decision by A and B: Original-QueueProc or OriginalMaster -> ClientLib | The queue is not ready for devices during the integrity update |
+| PAIR_HELLO | 4 | Original-QueueProc -> CopyMaster | Pairing the processes for the same queue |
+| PAIR_HELLO_REPLY | 5 | CopyMaster -> Original-QueueProc | CopyMaster returns the ready Copy-QueueProc port |
+| DEVICE_DATA | 6 | Device/ClientLib -> Original-QueueProc | Measurement before the initial `messageId` assignment |
+| DATA | 7 | Original-QueueProc -> Copy-QueueProc | Transfer of a message awaiting acknowledgement to Copy |
+| ACK | 8 | Copy-QueueProc -> Original-QueueProc | A durably written message or previously durably written duplicate |
+| GET_MESSAGES | 9 | Original-QueueProc -> Copy-QueueProc | Integrity update when Original starts |
+| RESPONSE | 10 | Copy-QueueProc -> Original-QueueProc | One batch of messages from the integrity update |
+| ERROR_MSG | 11 | Receiver -> sender | On a protocol or operational error |
+
+## 3. Message Bodies
+
+### DATA Body
+
+| Field | Type | Size | Unit |
+|---|---|---:|---|
+| `messageId` | `uint64` | 8 B | --- |
+| `deviceNumber` | `uint32` | 4 B | --- |
+| `current` | `float32` | 4 B | A |
+| `voltage` | `float32` | 4 B | V |
+| `power` | `float32` | 4 B | W |
+
+Total: 24 B.
+
+### Other Messages
+
+| Type | Format in `Protocol.h` | Notes |
+|---|---|---|
+| ACK | `AckBody`: `messageId uint64` (8 B) | Body and size are defined in `Protocol.h` |
+| CONNECT | `QueueNameBody`: exactly 128 B; the queue name is zero-padded and must end with a null byte, so it can be at most 127 bytes long | Body is defined in `Protocol.h`; contract approval is pending |
+| CONNECT_REPLY | `PortBody`: `port uint16` big-endian (2 B); no status field | Body is defined in `Protocol.h`; errors are proposed to use `ERROR_MSG`, pending confirmation in Section 12 |
+| BUSY | Empty body, length 0 | Type is defined in `Protocol.h`; sender is awaiting a decision by A and B |
+| PAIR_HELLO | `QueueNameBody`: exactly 128 B; the queue name is zero-padded and must end with a null byte, so it can be at most 127 bytes long | Body is defined in `Protocol.h`; contract approval is pending |
+| PAIR_HELLO_REPLY | `PortBody`: `port uint16` big-endian (2 B); no status field | Body is defined in `Protocol.h`; contract approval is pending |
+| DEVICE_DATA | `DataBody`, 24 B; `messageId` is ignored on receipt and Original assigns a new ID | Body is defined in `Protocol.h` |
+| GET_MESSAGES | Empty body, length 0 | Type is defined in `Protocol.h` |
+| RESPONSE | `ResponseHeader`: `count uint16` big-endian + `isLast uint8` (0 or 1), followed by exactly `count` `DataBody` records (24 B each); at most 12003 B total for 500 records | Structure and field order are defined in `Protocol.h`; confirm contract approval in Section 12 |
+| ERROR_MSG | `ErrorBody`: `errorCode uint16` big-endian (2 B) | Body is defined in `Protocol.h` |
+
+`PROPOSAL — AWAITING APPROVAL` is not considered a frozen format until accepted by A and B.
+
+## 4. Handshake and Message Flow
+
+1. `ClientLib.Connect(queueName)` calls `OriginalMaster` on port 5000.
+2. `OriginalMaster` finds or starts `Original-QueueProc`.
+3. Once the process is ready and its port is available, `OriginalMaster` sends `CONNECT_REPLY` with the `Original-QueueProc` port.
+4. The client opens a direct TCP connection to `Original-QueueProc`.
+5. `Original-QueueProc` sends `PAIR_HELLO` to its peer through `CopyMaster` on port 6000.
+6. `CopyMaster` finds or starts `Copy-QueueProc`, waits for readiness, and sends `PAIR_HELLO_REPLY` with the process port.
+7. A direct TCP connection is established between `Original-QueueProc` and `Copy-QueueProc`.
+8. Master processes do not route `DATA`, `ACK`, `GET_MESSAGES`, or `RESPONSE`.
+
+One message flows as follows:
+
+`DEVICE_DATA` -> dodela `messageId` -> `DATA` -> trajni upis -> flush -> `ACK` -> uklanjanje iz Original pending reda.
+
+## 5. QueueProc Ports
+
+The `QueueProc` process listens on port `0`, so the operating system assigns an available port. `Master` starts the process and passes it the anonymous-pipe handle through the command line. When the listener is ready, `QueueProc` writes the assigned port to the pipe as 2 bytes, big-endian. The port is not passed as a command-line argument.
+
+`Master` waits at most `QUEUE_PROC_READY_TIMEOUT_MS` (currently 5000 ms) for the readiness notification. It may return the port to a client or peer process only after receiving it. If the notification does not arrive before the timeout, process startup has failed.
+
+**PROPOSAL — AWAITING APPROVAL.**
+
+## 6. Constants
+
+| Constant | Value |
+|---|---:|
+| `ORIGINAL_MASTER_PORT` | 5000 |
+| `COPY_MASTER_PORT` | 6000 |
+| `PROTOCOL_VERSION` | 1 |
+| `MAX_FRAME_SIZE` | 1048576 B |
+| `SEND_WINDOW_SIZE` | 64 |
+| `WRITE_BATCH_MAX` | 64 |
+| `INTEGRITY_PACKET_MAX_RECORDS` | 500 |
+| `DATA_BODY_SIZE` | 24 B |
+| `ACK_BODY_SIZE` | 8 B |
+| `FRAME_HEADER_SIZE` | 6 B |
+| `QUEUE_NAME_MAX` | 128 B |
+| `RESPONSE_HEADER_SIZE` | 3 B |
+| `ERROR_BODY_SIZE` | 2 B |
+
+## 7. Integrity Update
+
+At startup, `Original-QueueProc` initiates `GET_MESSAGES`.
+
+1. Copy returns stored `DATA` messages in batches of up to 500 records.
+2. Each `RESPONSE` contains `count` and the `isLast` marker.
+3. Only the final batch may have `isLast = 1`.
+4. An empty Copy responds with one batch containing `count = 0` and `isLast = 1`.
+5. Original processes batches in exactly the order received and does not assign a new device port until it has received and processed the final batch.
+6. How to signal that the queue is not ready during the integrity update is an open question in Section 12. A device that receives `BUSY` retries `CONNECT` after `BUSY_RETRY_DELAY_MS`.
+7. The proposed flow opens the device queue port only after the final batch and `messageId` update. This is inconsistent with sending `BUSY` through `Original-QueueProc` before the port is opened; A and B have not yet decided between these approaches.
+
+## 8. Log Record Format
+
+Shared format for Original `LocalLog` and Copy `AppendOnlyLog`:
+
+| Field | Size | Description |
+|---|---:|---|
+| Type | 1 B | `LOG_RECORD_DATA` or `LOG_RECORD_ACKED` |
+| Payload | N B | Serialized body determined by the record type |
+| CRC32 | 4 B | CRC-32 (IEEE 802.3), big-endian, over the type byte and entire payload |
+
+`LOG_RECORD_DATA` has a 24 B `DataBody` payload, so the complete record is 29 B. Original and Copy write this record type. `LOG_RECORD_ACKED` has an 8 B `AckBody` payload, so the complete record is 13 B; only Original writes it, after receiving an ACK for the message. The CRC does not include its own 4 bytes.
+
+After restart:
+
+- the log is read sequentially from the beginning;
+- the index is rebuilt exclusively from records in the log;
+- at the first incomplete record or record with an invalid CRC, that record and all following content are treated as an invalid tail and discarded (the log is truncated at the start of that record);
+- a message is pending if its `DATA` record exists and its corresponding `ACKED` record does not;
+- the log is the source of truth; the index is derived from it.
+
+
+## 9. `messageId` Assignment
+
+`messageId` is a 64-bit increasing number for each queue.
+
+At startup, Original calculates:
+
+`nextId = max(maxIdCopy, maxIdLocalLog) + 1`
+
+If neither source has records, the first `messageId` is 1. The starting number never decreases, including after a restart. Local pending (unacknowledged) records must be included when calculating the local maximum.
+
+## 10. Meaning of ACK
+
+`ACK` is sent only after:
+
+- a successful durable write of the message to the log;
+- a call to `FlushFileBuffers`;
+- the flush operation returns successfully.
+
+A duplicate is not written again. If the earlier record is known to have been durably written and remains intact, the duplicate receives an ACK. If the earlier record is not known to have been durably written, no ACK is sent.
+
+Design v3 states more briefly in one place that "a duplicate also receives an ACK." This contract adopts the more precise wording from the plan: a duplicate may be acknowledged only if the earlier record has already been durably written.
+
+## 11. Memory Ownership and Data Transfer
+
+`ClientLib.GetMessages`:
+
+- `outMessages` and `outCount` must be valid output pointers;
+- a successful call allocates `outMessages` using a `malloc`-style allocation;
+- an empty result returns `outMessages = NULL` and `outCount = 0`;
+- an error returns the same empty output;
+- the caller must release `outMessages` by calling `FreeMessages(outMessages)`.
+
+`void*` in the Queue and HashMap structures is only a generic pointer to a value. Ownership must be explicitly defined at the API boundary; components must not implicitly transfer memory without a documented realloc/free protocol.
+
+Transferring `queueName` between components must copy the name into the receiving component's own buffer. `QueueNameBody` and the proposed wire format do not replace the ownership contract between components.
+
+## 12. Open Questions
+
+1. The concrete formats of `CONNECT`, `PAIR_HELLO`, `CONNECT_REPLY`, and `PAIR_HELLO_REPLY` are proposals pending approval.
+2. `Protocol.h` defines `RESPONSE` as `count uint16` followed by `isLast uint8`; this contract adopts that order as a proposal pending approval.
+3. The port mechanism uses an anonymous pipe: the handle is passed to the process on the command line, and `QueueProc` writes the actual port as 2 bytes, big-endian. `Master` waits up to `QUEUE_PROC_READY_TIMEOUT_MS`. **PROPOSAL — AWAITING APPROVAL.**
+4. The log format in Section 8 is aligned with `LogFormat.h`; B must confirm that it is accepted in the contract.
+5. Where should `BUSY` be sent during the integrity update? The current proposal opens the device port only after the update completes, so `Original-QueueProc` cannot respond to a device before then. A and B have not yet decided:
+   - **(a)** `Original-QueueProc` listens from startup but responds to every device request with `BUSY` until the update completes. Advantage: `OriginalMaster` does not need to relay `BUSY` responses. Disadvantage: the process port becomes available before the queue is synchronized.
+   - **(b)** `OriginalMaster` withholds `CONNECT_REPLY` until the process reports that it is synchronized; while waiting, `OriginalMaster` sends `BUSY`. Advantage: devices do not receive a port before the queue is ready. Disadvantage: Master must track synchronization and respond to repeated requests while waiting.
+6. CRC-32 (IEEE 802.3) from the log format will be implemented in `Common` in Step 1. Confirm that the planned implementation matches this format.
+7. `PortBody` for `CONNECT_REPLY` contains only the port and has no status field. The proposal is to report errors using `ERROR_MSG`; confirm that this behavior is desired.
+
+## Approvals
+
+| Decision | A | B | Date |
+|---|---|---|---|
+| Frame and message-type contract | [ ] | [ ] | |
+| Control-message body format | [ ] | [ ] | |
+| Integrity-batch marker and ordering | [ ] | [ ] | |
+| Log format and tail-truncation rule | [ ] | [ ] | |
+| Freeze date | [ ] | [ ] | |

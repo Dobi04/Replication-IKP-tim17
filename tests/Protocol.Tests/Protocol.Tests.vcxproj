@@ -48,6 +48,7 @@
       <ItemGroup>
     <ClCompile Include="FrameTests.cpp" />
     <ClCompile Include="ByteOrderTests.cpp" />
+    <ClCompile Include="SyncTests.cpp" />
     <ClCompile Include="main.cpp" />
     <ClInclude Include="..\TestFramework.h" />
   </ItemGroup>

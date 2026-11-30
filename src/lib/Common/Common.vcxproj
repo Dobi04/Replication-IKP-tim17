@@ -103,6 +103,7 @@
     <ClInclude Include="Constants.h" />
     <ClInclude Include="MessageTypes.h" />
     <ClInclude Include="Protocol.h" />
+    <ClInclude Include="Sync.h" />
     <ClCompile Include="Protocol.cpp" />
     <ClInclude Include="ByteOrder.h" />
     <ClCompile Include="ByteOrder.cpp" />
