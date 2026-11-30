@@ -4,7 +4,7 @@
 #include "Constants.h"
 
 /*
- * Log file format shared by Original (LocalLog) and Kopija (AppendOnlyLog).
+ * Log file format shared by Original (LocalLog) and Copy (AppendOnlyLog).
  * Every record has a fixed size per type, so a truncated tail is easy to detect:
  *
  *   [type : 1 B][payload : N B][crc32 : 4 B, big-endian]
@@ -13,7 +13,7 @@
  * The first record that is incomplete or has a wrong CRC marks the end of valid data;
  * the rest of the file is ignored (and may be truncated).
  *
- * LOG_RECORD_DATA  - payload is a serialized DataBody (24 B).      Written by Original and Kopija.
+ * LOG_RECORD_DATA  - payload is a serialized DataBody (24 B).      Written by Original and Copy.
  * LOG_RECORD_ACKED - payload is a serialized AckBody (8 B).        Written by Original only,
  *                    after the copy confirmed the message. A message is "pending" after a restart
  *                    if it has a DATA record and no ACKED record.

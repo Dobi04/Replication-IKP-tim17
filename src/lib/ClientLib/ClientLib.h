@@ -1,7 +1,7 @@
 #pragma once
 
 #ifdef SendMessage
-#undef SendMessage   // Windows makro bi inače preimenovao našu funkciju
+#undef SendMessage   // The Windows macro would otherwise rename our function.
 #endif
 
 /** @brief Connect to the queue identified by queueName. */
