@@ -28,7 +28,7 @@ struct AckBody
 };
 
 /**
- * @brief CONNECT (device -> OriginalMaster) and PAIR_HELLO (OriginalQueueProc -> KopijaMaster).
+ * @brief CONNECT (device -> OriginalMaster) and PAIR_HELLO (OriginalQueueProc -> CopyMaster).
  * Wire format: QUEUE_NAME_MAX bytes, zero padded, always null-terminated.
  */
 struct QueueNameBody

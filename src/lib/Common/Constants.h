@@ -5,7 +5,7 @@
 /** @brief Port on which the original master listens. */
 #define ORIGINAL_MASTER_PORT 5000
 /** @brief Port on which the copy master listens. */
-#define KOPIJA_MASTER_PORT 6000
+#define COPY_MASTER_PORT 6000
 /** @brief Protocol format version. */
 #define PROTOCOL_VERSION 1
 /** @brief Maximum size of one protocol frame body, in bytes. */
