@@ -8,8 +8,10 @@
     <ClInclude Include="Constants.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="MessageTypes.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="Protocol.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="LogFormat.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="Protocol.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="ByteOrder.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="ByteOrder.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="Crc32.cpp"><Filter>Source Files</Filter></ClCompile>
   </ItemGroup>
 </Project>

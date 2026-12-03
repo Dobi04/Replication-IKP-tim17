@@ -103,10 +103,12 @@
     <ClInclude Include="Constants.h" />
     <ClInclude Include="MessageTypes.h" />
     <ClInclude Include="Protocol.h" />
+    <ClInclude Include="LogFormat.h" />
     <ClInclude Include="Sync.h" />
     <ClCompile Include="Protocol.cpp" />
     <ClInclude Include="ByteOrder.h" />
     <ClCompile Include="ByteOrder.cpp" />
+    <ClCompile Include="Crc32.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />
