@@ -172,7 +172,7 @@ void TcpConnection::Close()
 {
     if (socketHandle != INVALID_SOCKET)
     {
-        if (shutdown(socketHandle, SD_BOTH) == SOCKET_ERROR)
+        if (shutdown(socketHandle, SD_BOTH) == SOCKET_ERROR && WSAGetLastError() != WSAENOTCONN)
         {
             OutputDebugStringA("shutdown failed while closing a TCP connection.\n");
         }

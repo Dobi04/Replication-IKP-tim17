@@ -73,10 +73,6 @@ void TcpListener::Close()
 {
     if (socketHandle != INVALID_SOCKET)
     {
-        if (shutdown(socketHandle, SD_BOTH) == SOCKET_ERROR)
-        {
-            OutputDebugStringA("shutdown failed while closing a TCP listener.\n");
-        }
         if (closesocket(socketHandle) == SOCKET_ERROR)
         {
             OutputDebugStringA("closesocket failed while closing a TCP listener.\n");
