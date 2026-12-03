@@ -15,13 +15,13 @@ public:
     TcpListener(const TcpListener&) = delete;
     TcpListener& operator=(const TcpListener&) = delete;
 
-    /** @brief Start listening on a port; port 0 lets the OS choose a free port. */
+    /** @brief Start listening; port 0 lets the OS choose. Returns false on socket setup failure. */
     bool Listen(uint16_t port);
     /** @brief Return the port the listener is bound to (needed after Listen(0)); 0 on error. */
     uint16_t GetPort() const;
-    /** @brief Wait for one connection and hand it over to outConnection. False on error or after Close(). */
+    /** @brief Accept and transfer a socket to outConnection; returns false on error or after Close(). */
     bool Accept(TcpConnection* outConnection);
-    /** @brief Close the listening socket; this unblocks a pending Accept (graceful shutdown). */
+    /** @brief Close the owned listener and unblock pending Accept; no status is returned. */
     void Close();
 private:
     SOCKET socketHandle;
