@@ -160,6 +160,9 @@ TEST(QueueNameBodyAcceptsLongestAndEmptyNames)
     ASSERT_EQ(decoded.queueName[126], 'x');
     ASSERT_EQ(decoded.queueName[127], '\0');
 
+    // Provisional behavior: the protocol layer currently accepts an empty queue name.
+    // The contract decision is still open; ClientLib.Connect is expected to validate
+    // names (Step 2). If the decision changes, only this assertion block needs updating.
     memset(&source, 0, sizeof(source));
     ASSERT_TRUE(SerializeQueueNameBody(&source, bytes));
     ASSERT_TRUE(DeserializeQueueNameBody(bytes, &decoded));
