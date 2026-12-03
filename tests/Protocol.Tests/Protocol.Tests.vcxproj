@@ -48,11 +48,16 @@
       <ItemGroup>
     <ClCompile Include="FrameTests.cpp" />
     <ClCompile Include="ByteOrderTests.cpp" />
+    <ClCompile Include="TcpFrameTests.cpp" />
     <ClCompile Include="SyncTests.cpp" />
     <ClCompile Include="main.cpp" />
     <ClInclude Include="..\TestFramework.h" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\lib\Net\Net.vcxproj">
+      <Project>{33333333-3333-3333-3333-333333333333}</Project>
+      <LinkLibraryDependencies>true</LinkLibraryDependencies>
+    </ProjectReference>
     <ProjectReference Include="..\..\src\lib\Common\Common.vcxproj">
       <Project>{11111111-1111-1111-1111-111111111111}</Project>
       <LinkLibraryDependencies>true</LinkLibraryDependencies>
