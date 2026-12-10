@@ -109,6 +109,10 @@
     <ClInclude Include="ByteOrder.h" />
     <ClCompile Include="ByteOrder.cpp" />
     <ClCompile Include="Crc32.cpp" />
+    <ClInclude Include="QueueName.h" />
+    <ClCompile Include="QueueName.cpp" />
+    <ClInclude Include="ReadyPipe.h" />
+    <ClCompile Include="ReadyPipe.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />
