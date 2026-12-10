@@ -4,7 +4,14 @@
 #undef SendMessage   // The Windows macro would otherwise rename our function.
 #endif
 
-/** @brief Connect to the queue identified by queueName. */
+/**
+ * @brief Connect to the queue identified by queueName.
+ * Asks OriginalMaster (host from the REPLICATION_ORIGINAL_HOST environment variable,
+ * default 127.0.0.1, port 5000) for the queue process port, then opens and keeps a TCP
+ * connection to that process. A new Connect replaces the previous connection.
+ * Valid names: 1..127 characters, ASCII letters, digits, '_' or '-'.
+ * @return false on an invalid name, a master error (ERROR_MSG) or a network failure.
+ */
 bool Connect(const char* queueName);
 /** @brief Send a message with the specified size. */
 bool SendMessage(const void* message, int messageSize);
