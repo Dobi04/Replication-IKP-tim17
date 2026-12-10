@@ -50,10 +50,27 @@
     <ClCompile Include="ByteOrderTests.cpp" />
     <ClCompile Include="TcpFrameTests.cpp" />
     <ClCompile Include="SyncTests.cpp" />
+    <ClCompile Include="OriginalMasterTests.cpp" />
+    <ClCompile Include="..\..\src\apps\OriginalMaster\QueueRegistry.cpp" />
+    <ClCompile Include="..\..\src\apps\OriginalMaster\ProcessLauncher.cpp" />
     <ClCompile Include="main.cpp" />
     <ClInclude Include="..\TestFramework.h" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\lib\ClientLib\ClientLib.vcxproj">
+      <Project>{55555555-5555-5555-5555-555555555555}</Project>
+      <LinkLibraryDependencies>true</LinkLibraryDependencies>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\apps\OriginalMaster\OriginalMaster.vcxproj">
+      <Project>{66666666-6666-6666-6666-666666666666}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\apps\OriginalQueueProc\OriginalQueueProc.vcxproj">
+      <Project>{88888888-8888-8888-8888-888888888888}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
     <ProjectReference Include="..\..\src\lib\Net\Net.vcxproj">
       <Project>{33333333-3333-3333-3333-333333333333}</Project>
       <LinkLibraryDependencies>true</LinkLibraryDependencies>
