@@ -61,7 +61,7 @@ TEST(QueueNameValidation)
     tooLong[QUEUE_NAME_MAX] = '\0';
 
     ASSERT_TRUE(IsValidQueueName("red1"));
-    ASSERT_TRUE(IsValidQueueName("Queue_2-b"));
+    ASSERT_TRUE(IsValidQueueName("queue_2-b"));
     ASSERT_TRUE(IsValidQueueName(longest));
     ASSERT_TRUE(!IsValidQueueName(tooLong));
     ASSERT_TRUE(!IsValidQueueName(""));
@@ -69,6 +69,35 @@ TEST(QueueNameValidation)
     ASSERT_TRUE(!IsValidQueueName("red 1"));     // space would split the command line
     ASSERT_TRUE(!IsValidQueueName("red\"1"));    // quote would break the command line
     ASSERT_TRUE(!IsValidQueueName("..\\red1"));  // path characters are not allowed
+    ASSERT_TRUE(!IsValidQueueName("red.log"));   // '.' would allow file extensions
+
+    // Lowercase only: Windows file names are case-insensitive, so "Orders" and "orders"
+    // must not become two queues that share one log file.
+    ASSERT_TRUE(!IsValidQueueName("Orders"));
+    ASSERT_TRUE(!IsValidQueueName("ordersA"));
+    ASSERT_TRUE(IsValidQueueName("orders"));
+    return true;
+}
+
+TEST(QueueNameRejectsReservedDeviceNames)
+{
+    const char* reserved[] = { "con", "prn", "aux", "nul", "com0", "com1", "com9", "lpt0", "lpt1", "lpt9" };
+    for (size_t i = 0; i < sizeof(reserved) / sizeof(reserved[0]); ++i)
+    {
+        ASSERT_TRUE(!IsValidQueueName(reserved[i]));
+    }
+
+    // Only the exact device names are reserved; longer or shorter names that contain them are fine.
+    const char* allowed[] = { "console", "con1", "con-", "nul_queue", "com", "com10", "comx", "lpt", "lpt12", "xcon" };
+    for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); ++i)
+    {
+        ASSERT_TRUE(IsValidQueueName(allowed[i]));
+    }
+
+    QueueRegistry registry;   // the registry relies on the same rule
+    ASSERT_TRUE(!registry.Register("nul", 50001, 1));
+    ASSERT_TRUE(!registry.Register("Red1", 50001, 1));
+    ASSERT_EQ(registry.Size(), 0u);
     return true;
 }
 
@@ -480,6 +509,7 @@ TEST(OriginalMasterEndToEnd)
 
     ASSERT_TRUE(!Connect(""));             // rejected by ClientLib before any network traffic
     ASSERT_TRUE(!Connect("bad name"));
+    ASSERT_TRUE(!Connect("Red-E2E"));      // uppercase is not allowed
 
     // Two concurrent CONNECTs for a new queue must start exactly one process.
     RaceRequest first = { "red-race", false, 0 };
@@ -506,6 +536,17 @@ TEST(OriginalMasterEndToEnd)
     ASSERT_EQ(error.errorCode, (uint16_t)ERR_BAD_FRAME);
 
     ASSERT_TRUE(RequestFromMaster((uint8_t)MessageType::CONNECT, "bad name", &reply, body, sizeof(body)));
+    ASSERT_EQ(reply.type, (uint8_t)MessageType::ERROR_MSG);
+    ASSERT_TRUE(DeserializeErrorBody(body, &error));
+    ASSERT_EQ(error.errorCode, (uint16_t)ERR_BAD_FRAME);
+
+    // The master checks the name itself, so a client that skips ClientLib cannot bypass the rule.
+    ASSERT_TRUE(RequestFromMaster((uint8_t)MessageType::CONNECT, "Red-E2E", &reply, body, sizeof(body)));
+    ASSERT_EQ(reply.type, (uint8_t)MessageType::ERROR_MSG);
+    ASSERT_TRUE(DeserializeErrorBody(body, &error));
+    ASSERT_EQ(error.errorCode, (uint16_t)ERR_BAD_FRAME);
+
+    ASSERT_TRUE(RequestFromMaster((uint8_t)MessageType::CONNECT, "nul", &reply, body, sizeof(body)));
     ASSERT_EQ(reply.type, (uint8_t)MessageType::ERROR_MSG);
     ASSERT_TRUE(DeserializeErrorBody(body, &error));
     ASSERT_EQ(error.errorCode, (uint16_t)ERR_BAD_FRAME);
