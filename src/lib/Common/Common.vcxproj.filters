@@ -13,5 +13,9 @@
     <ClInclude Include="ByteOrder.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="ByteOrder.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="Crc32.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="QueueName.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="QueueName.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="ReadyPipe.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="ReadyPipe.cpp"><Filter>Source Files</Filter></ClCompile>
   </ItemGroup>
 </Project>
