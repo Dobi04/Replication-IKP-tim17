@@ -27,7 +27,7 @@ See the pull request from `a/step-2-original-master` into `development` for the 
 
 | File | Content |
 |---|---|
-| `QueueName.h/.cpp` | `IsValidQueueName(name)`: 1..127 characters from `[A-Za-z0-9_-]`; `NULL` and empty names are invalid. No allocation. |
+| `QueueName.h/.cpp` | `IsValidQueueName(name)`: 1..127 characters from `[a-z0-9_-]` (lowercase only), not a reserved Windows device name (`con`, `prn`, `aux`, `nul`, `com0`..`com9`, `lpt0`..`lpt9`); `NULL` and empty names are invalid. No allocation. Rule defined in `PROTOCOL_CONTRACT.md` Section 13.1. |
 | `ReadyPipe.h/.cpp` | `ParseQueueProcArgs(argc, argv, queueName, capacity, readyPipe)` parses `--queue <name> --ready-pipe <handle>` in any order; outputs are written only on success. `ReportReadyPort(readyPipe, port)` writes the port as 2 bytes big-endian and always closes the handle. Defines `QUEUE_PROC_ARG_QUEUE`, `QUEUE_PROC_ARG_READY_PIPE`, `READY_PORT_SIZE`. |
 
 Both files are in `Common` so that B's `CopyQueueProc` can reuse them.
@@ -105,8 +105,9 @@ Ready-pipe details:
 | `Common.vcxproj` (+ `.filters`) | Added `QueueName.h/.cpp` and `ReadyPipe.h/.cpp`. |
 | `Protocol.Tests.vcxproj` (+ `.filters`) | Added `OriginalMasterTests.cpp`; compiles `src\apps\OriginalMaster\QueueRegistry.cpp` and `ProcessLauncher.cpp` directly; `ProjectReference` to `ClientLib` (linked); build-order-only `ProjectReference`s to `OriginalMaster` and `OriginalQueueProc` (`ReferenceOutputAssembly=false`, `LinkLibraryDependencies=false`), because the tests start these executables from the same `bin\x64\Debug` folder. |
 
-No `.sln` changes. No files owned by Member B were modified. `Protocol.h`, `MessageTypes.h`, `Constants.h`,
-`LogFormat.h` and `PROTOCOL_CONTRACT.md` are unchanged.
+No `.sln` changes. No files owned by Member B were modified. `Protocol.h`, `MessageTypes.h`, `Constants.h`
+and `LogFormat.h` are unchanged. `PROTOCOL_CONTRACT.md` got a new Section 13 (queue names, `CONNECT` error
+replies, host selection) as a proposal for both members to approve, as requested in the PR #4 review.
 
 ## 4. x64 Debug Build
 
@@ -121,8 +122,8 @@ Result: **Build succeeded**, **0 errors**, **0 warnings** (all 14 projects).
 ## 5. Tests
 
 `bin\x64\Debug\Protocol.Tests.exe` was run with a 120-second timeout after checking that no `OriginalMaster.exe`
-or `OriginalQueueProc.exe` was running: exit code `0`, **44 PASS, 0 FAIL** (34 Step 1 tests + 10 Step 2 tests).
-The same result was obtained in 3 further consecutive runs. After every run no `OriginalMaster.exe` or
+or `OriginalQueueProc.exe` was running: exit code `0`, **45 PASS, 0 FAIL** (34 Step 1 tests + 11 Step 2 tests).
+The same result was obtained in 3 consecutive runs after the PR #4 review changes. After every run no `OriginalMaster.exe` or
 `OriginalQueueProc.exe` process was left running.
 
 The 34 Step 1 tests (`ByteOrderTests.cpp`, `FrameTests.cpp`, `TcpFrameTests.cpp`, `SyncTests.cpp`) are unchanged and all PASS.
@@ -131,14 +132,15 @@ New tests in `OriginalMasterTests.cpp` (run in this order):
 
 | Test | Result | What it checks |
 |---|---|---|
-| `QueueNameValidation` | PASS | Valid names, 127-character limit, empty/`NULL`, space, quote and path characters rejected. |
+| `QueueNameValidation` | PASS | Valid names, 127-character limit, empty/`NULL`, space, quote, `.` and path characters rejected; uppercase rejected. |
+| `QueueNameRejectsReservedDeviceNames` | PASS | `con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9` rejected (also by `QueueRegistry`); names that only contain them (`console`, `com10`) allowed. |
 | `QueueRegistryRegisterFindUpdate` | PASS | Register, find, update in place without a duplicate, clear. |
 | `QueueRegistryRejectsInvalidInputAndOverflow` | PASS | Invalid name/port rejected; 64 entries fit, the 65th is rejected; updating an existing entry still works when full. |
 | `QueueProcArgsParsing` | PASS | Both argument orders; missing, dangling, unknown and duplicate options; bad, negative and zero handle; small buffer; `NULL` arguments; outputs unchanged on failure. |
 | `ReadyPortTravelsThroughPipe` | PASS | Exactly 2 big-endian bytes arrive; port 0 is not written but the pipe is closed; invalid handles rejected. |
 | `ProcessLauncherStartsQueueProcAndGetsPort` | PASS | Real `OriginalQueueProc.exe` reports a port; a TCP connect to it succeeds immediately. |
 | `ProcessLauncherRejectsBadInput` | PASS | Missing executable, invalid name, `NULL` arguments; outputs stay unchanged. |
-| `OriginalMasterEndToEnd` | PASS | Real `OriginalMaster.exe` in a kill-on-close job: `Connect` works, the same queue reuses its process, two concurrent `CONNECT`s start exactly one process, wrong type and invalid name get `ERROR_MSG(ERR_BAD_FRAME)` without starting a process. |
+| `OriginalMasterEndToEnd` | PASS | Real `OriginalMaster.exe` in a kill-on-close job: `Connect` works, the same queue reuses its process, two concurrent `CONNECT`s start exactly one process, wrong type, invalid name, uppercase name and a reserved name get `ERROR_MSG(ERR_BAD_FRAME)` without starting a process. |
 | `OriginalMasterRelaunchesDeadQueueProc` | PASS | After the registered `OriginalQueueProc` is killed, `Connect` succeeds again with exactly one new process; a further `Connect` reuses it. |
 | `ProcessLauncherFailsWhenChildNeverReports` | PASS | A child that never reports (`OriginalMaster.exe`) makes `Launch` fail within the timeout and is terminated. Kept last because the child briefly listens on port 5000. |
 
@@ -160,16 +162,16 @@ No Windows Firewall prompt or block occurred (loopback).
 
 | Item | Reason |
 |---|---|
-| Queue name alphabet `[A-Za-z0-9_-]`, length 1..127 (`QueueName`) | Shared rule; stricter than `QueueNameBody`, which accepts any bytes and an empty name. Keeps names safe on a command line and as file/folder names. |
-| `ERROR_MSG(ERR_BAD_FRAME)` for an invalid `CONNECT` or name | Shared protocol behavior; answers contract open question 7 for the master side. |
-| `REPLICATION_ORIGINAL_HOST` environment variable | How `ClientLib` finds the master on another machine. |
+| Queue name rule (contract Section 13.1): `[a-z0-9_-]`, length 1..127, no reserved device names | Changed after the PR #4 review: lowercase only (instead of case-insensitive comparison), so `Orders` and `orders` can never be two queues sharing one log file, and every component can keep plain `strcmp`. |
+| `ERROR_MSG(ERR_BAD_FRAME)` for an invalid `CONNECT` or name (contract Section 13.2) | Shared protocol behavior; answers contract open question 7 for the master side. |
+| `REPLICATION_ORIGINAL_HOST` environment variable (contract Section 13.3) | How `ClientLib` finds the master on another machine. |
 | Shared `Common` files `QueueName` and `ReadyPipe` | Intended for reuse by `CopyQueueProc` / `CopyMaster` (same ready-pipe mechanism as contract section 5). |
 
 ## 7. Assumptions
 
 | Assumption | Note |
 |---|---|
-| The protocol contract is treated as approved | B has not ticked the approvals table in `PROTOCOL_CONTRACT.md`; the document was not edited. |
+| The protocol contract is treated as approved | B has not ticked the approvals table in `PROTOCOL_CONTRACT.md` yet; Section 13 was added for both members to approve. |
 | BUSY option (a) | `OriginalQueueProc` listens from startup and reports its port immediately; sending `BUSY` during the integrity update is Step 5. |
 
 ## 8. Known Limitations
@@ -181,7 +183,10 @@ No Windows Firewall prompt or block occurred (loopback).
 | Client threads are detached and the master has no shutdown | Step 6 (graceful shutdown). |
 | Queue processes keep running after the master exits | Step 6. |
 | `OriginalQueueProc` only accepts and closes connections | Step 3 (`AcceptThread`, `DeviceWorker`). |
-| `IsProcessAlive` checks a queue process by PID only: if the process dies and Windows reuses its PID for another process, the master would treat the queue as alive. Very unlikely. | Step 6: keep the process `HANDLE` in the registry instead of the PID. |
+| `IsProcessAlive` checks a queue process by PID only: if the process dies and Windows reuses its PID for another process, the master would treat the queue as alive. Very unlikely. | Keep the process `HANDLE` in the registry instead of the PID (PR #4 review, item 4); can be done before Step 6. |
+| No socket timeouts: a client that connects and sends nothing holds a master thread forever, and `ClientLib.Connect` waits for the master forever (PR #4 review, item 3) | Later step; not required for merge. |
+| The accept loop in `OriginalMaster` retries at once if `Accept` keeps failing (PR #4 review, item 5) | Later step; not required for merge. |
+| `ProcessLauncherFailsWhenChildNeverReports` passes through a broken pipe instead of the timeout when port 5000 is busy (PR #4 review, item 6) | Later step; not required for merge. |
 | `PAIR_HELLO` / `CopyMaster` pairing not done | M1 is only half reached: `Connect` reaches `OriginalQueueProc`, but the pair connection needs B's `CopyMaster` (Step 2 B) and `PAIR_HELLO` (Step 3). |
 
 ## 9. Next Step
