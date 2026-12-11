@@ -53,10 +53,10 @@ Total: 24 B.
 | Type | Format in `Protocol.h` | Notes |
 |---|---|---|
 | ACK | `AckBody`: `messageId uint64` (8 B) | Body and size are defined in `Protocol.h` |
-| CONNECT | `QueueNameBody`: exactly 128 B; the queue name is zero-padded and must end with a null byte, so it can be at most 127 bytes long | Body is defined in `Protocol.h`; contract approval is pending |
+| CONNECT | `QueueNameBody`: exactly 128 B; the queue name is zero-padded and must end with a null byte, so it can be at most 127 bytes long | Body is defined in `Protocol.h`; contract approval is pending; allowed names and error replies are in Section 13 |
 | CONNECT_REPLY | `PortBody`: `port uint16` big-endian (2 B); no status field | Body is defined in `Protocol.h`; errors are proposed to use `ERROR_MSG`, pending confirmation in Section 12 |
 | BUSY | Empty body, length 0 | Type is defined in `Protocol.h`; sender is awaiting a decision by A and B |
-| PAIR_HELLO | `QueueNameBody`: exactly 128 B; the queue name is zero-padded and must end with a null byte, so it can be at most 127 bytes long | Body is defined in `Protocol.h`; contract approval is pending |
+| PAIR_HELLO | `QueueNameBody`: exactly 128 B; the queue name is zero-padded and must end with a null byte, so it can be at most 127 bytes long | Body is defined in `Protocol.h`; contract approval is pending; allowed names and error replies are in Section 13 |
 | PAIR_HELLO_REPLY | `PortBody`: `port uint16` big-endian (2 B); no status field | Body is defined in `Protocol.h`; contract approval is pending |
 | DEVICE_DATA | `DataBody`, 24 B; `messageId` is ignored on receipt and Original assigns a new ID | Body is defined in `Protocol.h` |
 | GET_MESSAGES | Empty body, length 0 | Type is defined in `Protocol.h` |
@@ -185,7 +185,44 @@ Transferring `queueName` between components must copy the name into the receivin
    - **(a)** `Original-QueueProc` listens from startup but responds to every device request with `BUSY` until the update completes. Advantage: `OriginalMaster` does not need to relay `BUSY` responses. Disadvantage: the process port becomes available before the queue is synchronized.
    - **(b)** `OriginalMaster` withholds `CONNECT_REPLY` until the process reports that it is synchronized; while waiting, `OriginalMaster` sends `BUSY`. Advantage: devices do not receive a port before the queue is ready. Disadvantage: Master must track synchronization and respond to repeated requests while waiting.
 6. CRC-32 (IEEE 802.3) from the log format will be implemented in `Common` in Step 1. Confirm that the planned implementation matches this format.
-7. `PortBody` for `CONNECT_REPLY` contains only the port and has no status field. The proposal is to report errors using `ERROR_MSG`; confirm that this behavior is desired.
+7. `PortBody` for `CONNECT_REPLY` contains only the port and has no status field. The proposal is to report errors using `ERROR_MSG`; confirm that this behavior is desired. The concrete error codes proposed for `CONNECT` are in Section 13.2.
+
+## 13. Queue Names, CONNECT Errors and Host Selection
+
+**PROPOSAL — AWAITING APPROVAL.** These rules were introduced with the Step 2 `OriginalMaster` work (PR #4) and apply to both sides: `CopyMaster` and `Copy-QueueProc` use the same rules and can reuse `Common/QueueName`.
+
+### 13.1 Queue Names
+
+The queue name is used on the queue process command line and as a file/folder name for the queue logs, so it is stricter than `QueueNameBody` alone:
+
+- length 1..127 bytes (the 128-byte `QueueNameBody` must still end with a null byte);
+- only lowercase ASCII letters `a-z`, digits `0-9`, `_` and `-`;
+- not a reserved Windows device name: `con`, `prn`, `aux`, `nul`, `com0`..`com9`, `lpt0`..`lpt9` (exact match only; for example `console` and `com10` are allowed).
+
+Uppercase letters are rejected instead of being compared case-insensitively. Windows file names are case-insensitive, so `Orders` and `orders` would be two queues with two processes but one log file. With lowercase only, every component compares names with plain `strcmp`, and the name can be used as a file/folder name without conversion. `IsValidQueueName` in `Common/QueueName.h` implements this rule.
+
+### 13.2 Error Replies to CONNECT and PAIR_HELLO
+
+A master answers every request it can read with exactly one frame and then closes the connection:
+
+| Request | Reply |
+|---|---|
+| Valid request | `CONNECT_REPLY` / `PAIR_HELLO_REPLY` with the queue process port |
+| Wrong message type, body shorter than 128 B, or a name that breaks Section 13.1 | `ERROR_MSG(ERR_BAD_FRAME)` |
+| Queue process cannot be started or does not report its port in time | `ERROR_MSG(ERR_QUEUE_LAUNCH_FAILED)` |
+| Frame that cannot be read (bad header, body larger than the expected 128 B, closed connection) | No reply; the connection is closed |
+
+The master checks the name itself; it does not rely on the client having checked it.
+
+### 13.3 Host Selection
+
+Ports are fixed (Section 6); hosts come from environment variables, so the same build runs on one or two machines:
+
+| Variable | Read by | Meaning | Default |
+|---|---|---|---|
+| `REPLICATION_ORIGINAL_HOST` | `ClientLib` | Host name or IPv4 address of `OriginalMaster` | `127.0.0.1` |
+
+A queue process always runs on the same machine as the master that started it, so `ClientLib` connects to the queue process on the same host as `OriginalMaster`. The host of `CopyMaster` for `PAIR_HELLO` will be added here in Step 3 under the same pattern.
 
 ## Approvals
 
@@ -195,4 +232,5 @@ Transferring `queueName` between components must copy the name into the receivin
 | Control-message body format | [ ] | [ ] | |
 | Integrity-batch marker and ordering | [ ] | [ ] | |
 | Log format and tail-truncation rule | [ ] | [ ] | |
+| Queue names, CONNECT errors, host selection (Section 13) | [ ] | [ ] | |
 | Freeze date | [ ] | [ ] | |
