@@ -57,6 +57,9 @@
     <ClCompile Include="AckThread.cpp" />
     <ClInclude Include="PendingQueue.h" />
     <ClCompile Include="PendingQueue.cpp" />
+    <ClInclude Include="QueueProcContext.h" />
+    <ClInclude Include="CopyLink.h" />
+    <ClCompile Include="CopyLink.cpp" />
     <ClInclude Include="IntegrityUpdate.h" />
     <ClCompile Include="IntegrityUpdate.cpp" />
     <ClInclude Include="LocalLog.h" />
