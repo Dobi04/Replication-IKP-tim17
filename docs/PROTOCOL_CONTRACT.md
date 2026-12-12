@@ -227,9 +227,12 @@ A queue process always runs on the same machine as the master that started it, s
 
 ### 13.4 Direct Connection Original-QueueProc -> Copy-QueueProc (Step 3)
 
+- `Original-QueueProc` sends `PAIR_HELLO` at startup. While `CopyMaster` or `Copy-QueueProc` cannot be reached, or `CopyMaster` answers `ERROR_MSG`, it repeats `PAIR_HELLO` every 500 ms until pairing succeeds. Devices are accepted meanwhile and their messages wait in the pending queue.
 - `Original-QueueProc` opens the connection right after `PAIR_HELLO_REPLY` and sends nothing before the first `DATA`; the connection belongs to the queue named in `PAIR_HELLO`.
 - `Original-QueueProc` sends `DATA` (24 B `DataBody`) and reads `ACK` (8 B `AckBody`) on the same connection. In Step 3 it sends one message at a time: the next `DATA` only after the `ACK` for the previous one (window 64 is Step 4).
 - `Copy-QueueProc` answers each `DATA` with `ACK` carrying the same `messageId`, only after the durable write and `FlushFileBuffers` (Section 10).
+- If `Copy-QueueProc` cannot store a message (the append or `FlushFileBuffers` fails), it does not send `ACK` for it (Section 10). It sends `ERROR_MSG(ERR_UNKNOWN)` and closes the connection. A dedicated error code can be added later by agreement.
+- `Original-QueueProc` treats any `ERROR_MSG` on this connection, like a closed connection or an invalid frame, as a broken connection: it stops sending, and the unacknowledged messages stay in the pending queue. Reconnecting and resending them is Step 4.
 - An `ACK` for an unknown or already acknowledged `messageId` is ignored by `Original-QueueProc`.
 - `ClientLib.SendMessage(message, messageSize)` sends one `DEVICE_DATA` frame; `message` points to a `DataBody`, `messageSize` must be 24, and the device's `messageId` is ignored. There is no reply to the device for `DEVICE_DATA`; an invalid device frame gets `ERROR_MSG(ERR_BAD_FRAME)` and the connection is closed.
 
