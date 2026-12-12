@@ -6,48 +6,32 @@
 #include "Net/FrameIO.h"
 #include "Net/SocketInit.h"
 #include "Net/TcpConnection.h"
-#include "Net/TcpListener.h"
-#include "../../src/apps/OriginalMaster/ProcessLauncher.h"
 #include "../../src/apps/OriginalQueueProc/PendingQueue.h"
+#include "FakeCopy.h"
 #include "ProcessTestHelpers.h"
+#include "QueueProcTestHelpers.h"
 
-#include <TlHelp32.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "ClientLib/ClientLib.h"   // last: removes the Windows SendMessage macro
 
 // Step 3 tests: PendingQueue, and the real OriginalQueueProc.exe forwarding DEVICE_DATA -> DATA -> ACK.
+// Updated in Step 4 where the expected behavior changed on purpose (send window, LocalLog); the
+// Step 4 tests are in OriginalQueueProcReliabilityTests.cpp and LocalLogTests.cpp.
 //
-// Member B's CopyMaster / Copy-QueueProc do not exist yet, so FakeCopy below plays the Copy side:
-// a fake CopyMaster on COPY_MASTER_PORT (6000) that answers PAIR_HELLO, and a fake Copy-QueueProc
-// that records every DATA frame and answers ACK. It follows the contract, so it is also the
-// specification B's real Copy side has to meet. These tests need ports 5000 and 6000.
-
-/** @brief Most DATA frames one FakeCopy records. */
-#define FAKE_COPY_MAX_MESSAGES 2048
-/** @brief Default wait for messages to arrive at the fake Copy. */
-#define DELIVERY_TIMEOUT_MS 15000
+// Member B's CopyMaster / Copy-QueueProc do not exist yet, so FakeCopy (FakeCopy.h) plays the Copy side.
+// It follows the contract, so it is also the specification B's real Copy side has to meet.
+// These tests need ports 5000 and 6000. Every test that starts a queue process gives it a fresh log
+// folder (TestDataDir), so message IDs start at 1.
 
 // ---------------------------------------------------------------------------------------------
 // PendingQueue unit tests
 // ---------------------------------------------------------------------------------------------
 
-/** @brief Build a measurement; messageId is set to a value the queue must ignore. */
-static DataBody MakeMeasurement(uint32_t deviceNumber, uint32_t sequence)
-{
-    DataBody body;
-    body.messageId = 999999;   // devices cannot choose the ID
-    body.deviceNumber = deviceNumber;
-    body.current = 1.5f + (float)sequence;
-    body.voltage = 230.25f;
-    body.power = 0.125f * (float)sequence;
-    return body;
-}
-
 TEST(PendingQueueAssignsIdsInFifoOrder)
 {
-    PendingQueue* queue = new PendingQueue();   // ~32 KB: keep it off the stack
+    PendingQueue* queue = new PendingQueue();   // ~40 KB: keep it off the stack
     uint64_t id = 0;
     ASSERT_TRUE(queue->Enqueue(MakeMeasurement(7, 0), 0, &id));
     ASSERT_EQ(id, 1u);
@@ -57,7 +41,7 @@ TEST(PendingQueueAssignsIdsInFifoOrder)
     ASSERT_EQ(queue->Size(), 3u);
 
     DataBody oldest;
-    ASSERT_TRUE(queue->WaitOldest(&oldest, 0));
+    ASSERT_TRUE(queue->TakeNextUnsent(&oldest, SEND_WINDOW_SIZE));
     ASSERT_EQ(oldest.messageId, 1u);
     ASSERT_EQ(oldest.deviceNumber, 7u);
     ASSERT_TRUE(oldest.voltage == 230.25f);   // the whole body is kept, not only the ID
@@ -67,19 +51,16 @@ TEST(PendingQueueAssignsIdsInFifoOrder)
     ASSERT_TRUE(!queue->Contains(2));
     ASSERT_TRUE(queue->Contains(1));
     ASSERT_EQ(queue->Size(), 2u);
-    ASSERT_TRUE(queue->WaitOldest(&oldest, 0));
-    ASSERT_EQ(oldest.messageId, 1u);
-
-    ASSERT_TRUE(queue->Remove(1));
-    ASSERT_TRUE(queue->WaitOldest(&oldest, 0));
+    ASSERT_TRUE(queue->TakeNextUnsent(&oldest, SEND_WINDOW_SIZE));
     ASSERT_EQ(oldest.messageId, 3u);   // the hole left by ID 2 is skipped
 
+    ASSERT_TRUE(queue->Remove(1));
     ASSERT_TRUE(queue->Remove(3));
     ASSERT_TRUE(!queue->Remove(3));     // a second ACK for the same message
     ASSERT_TRUE(!queue->Remove(424242));
     ASSERT_EQ(queue->Size(), 0u);
-    ASSERT_TRUE(!queue->WaitOldest(&oldest, 50));   // empty: times out
-    ASSERT_TRUE(!queue->WaitOldest(NULL, 0));
+    ASSERT_TRUE(!queue->TakeNextUnsent(&oldest, SEND_WINDOW_SIZE));   // empty
+    ASSERT_TRUE(!queue->TakeNextUnsent(NULL, SEND_WINDOW_SIZE));
 
     ASSERT_TRUE(queue->Enqueue(MakeMeasurement(7, 3), 0, &id));
     ASSERT_EQ(id, 4u);   // IDs never go back
@@ -164,7 +145,7 @@ TEST(PendingQueueConcurrentProducersGetUniqueIncreasingIds)
     for (uint64_t expected = 1; expected <= total; ++expected)
     {
         DataBody oldest;
-        ASSERT_TRUE(queue->WaitOldest(&oldest, 0));
+        ASSERT_TRUE(queue->TakeNextUnsent(&oldest, SEND_WINDOW_SIZE));
         ASSERT_EQ(oldest.messageId, expected);
         ASSERT_TRUE(queue->Remove(oldest.messageId));
     }
@@ -174,450 +155,27 @@ TEST(PendingQueueConcurrentProducersGetUniqueIncreasingIds)
 }
 
 // ---------------------------------------------------------------------------------------------
-// FakeCopy: test double for CopyMaster + Copy-QueueProc
+// Helpers
 // ---------------------------------------------------------------------------------------------
 
-/** @brief How the fake Copy-QueueProc reacts to the first DATA frame. */
-enum FakeCopyFailure
-{
-    FAKE_COPY_NO_FAILURE,      // ACK every DATA (unless ACKs are held)
-    FAKE_COPY_CLOSE_ON_DATA,   // record the first DATA, then close the connection without an ACK
-    FAKE_COPY_ERROR_ON_DATA    // record the first DATA, answer ERROR_MSG(ERR_UNKNOWN) instead of ACK, keep the connection
-};
-
-/** @brief Fake Copy side; see the comment at the top of the file. */
-class FakeCopy
-{
-public:
-    FakeCopy() : peerPort_(0), pairCount_(0), receivedCount_(0), holdAcks_(false),
-        heldCount_(0), unknownAckBeforeFirst_(false), unknownAckSent_(false),
-        failure_(FAKE_COPY_NO_FAILURE) {}
-    FakeCopy(const FakeCopy&) = delete;
-    FakeCopy& operator=(const FakeCopy&) = delete;
-
-    ~FakeCopy()
-    {
-        Stop();
-    }
-
-    /** @brief Listen on COPY_MASTER_PORT and on a free port for the queue process connection. */
-    bool Start()
-    {
-        if (!master_.Listen(COPY_MASTER_PORT) || !peerListener_.Listen(0))
-        {
-            return false;
-        }
-        peerPort_ = peerListener_.GetPort();
-        return peerPort_ != 0 && masterThread_.Start(MasterMain, this) && peerThread_.Start(PeerMain, this);
-    }
-
-    /**
-     * @brief Close the listeners and wait for both threads. Terminate the queue process first:
-     * its broken connection is what ends the peer thread's read loop.
-     */
-    void Stop()
-    {
-        master_.Close();
-        peerListener_.Close();
-        if (masterThread_.IsRunning())
-        {
-            (void)masterThread_.Join();
-        }
-        if (peerThread_.IsRunning())
-        {
-            (void)peerThread_.Join();
-        }
-        peer_.Close();
-    }
-
-    /** @brief While held, DATA is recorded but not acknowledged. */
-    void HoldAcks()
-    {
-        ScopedLock<CriticalSection> guard(lock_);
-        holdAcks_ = true;
-    }
-
-    /** @brief Acknowledge everything held so far and acknowledge new DATA at once again. */
-    bool ReleaseAcks()
-    {
-        ScopedLock<CriticalSection> guard(lock_);
-        holdAcks_ = false;
-        bool ok = true;
-        for (uint32_t i = 0; i < heldCount_; ++i)
-        {
-            ok = SendAckLocked(held_[i]) && ok;
-        }
-        heldCount_ = 0;
-        return ok;
-    }
-
-    /** @brief Send an ACK for an unknown messageId just before the first real ACK. */
-    void SendUnknownAckFirst()
-    {
-        ScopedLock<CriticalSection> guard(lock_);
-        unknownAckBeforeFirst_ = true;
-    }
-
-    /** @brief Make the fake Copy-QueueProc fail on the first DATA frame (call before the queue process pairs). */
-    void FailOnFirstData(FakeCopyFailure failure)
-    {
-        ScopedLock<CriticalSection> guard(lock_);
-        failure_ = failure;
-    }
-
-    /** @brief Send ACK(messageId) right now, e.g. a late ACK after an ERROR_MSG. */
-    bool SendAckNow(uint64_t messageId)
-    {
-        ScopedLock<CriticalSection> guard(lock_);
-        return SendAckFrame(messageId);
-    }
-
-    /** @brief Wait until at least count DATA frames arrived. */
-    bool WaitForReceived(uint32_t count, DWORD timeoutMs)
-    {
-        ULONGLONG deadline = GetTickCount64() + timeoutMs;
-        while (ReceivedCount() < count)
-        {
-            if (GetTickCount64() >= deadline)
-            {
-                return false;
-            }
-            Sleep(10);
-        }
-        return true;
-    }
-
-    uint32_t ReceivedCount()
-    {
-        ScopedLock<CriticalSection> guard(lock_);
-        return receivedCount_;
-    }
-
-    DataBody Received(uint32_t index)
-    {
-        ScopedLock<CriticalSection> guard(lock_);
-        return received_[index];
-    }
-
-    uint32_t PairCount()
-    {
-        ScopedLock<CriticalSection> guard(lock_);
-        return pairCount_;
-    }
-
-private:
-    static DWORD WINAPI MasterMain(LPVOID parameter)
-    {
-        static_cast<FakeCopy*>(parameter)->ServeMaster();
-        return 0;
-    }
-
-    static DWORD WINAPI PeerMain(LPVOID parameter)
-    {
-        static_cast<FakeCopy*>(parameter)->ServePeer();
-        return 0;
-    }
-
-    /** @brief Fake CopyMaster: answer each PAIR_HELLO with the fake Copy-QueueProc port. */
-    void ServeMaster()
-    {
-        for (;;)
-        {
-            TcpConnection connection;
-            if (!master_.Accept(&connection))
-            {
-                return;   // listener closed by Stop()
-            }
-
-            FrameHeader header;
-            uint8_t body[CONNECT_BODY_SIZE];
-            QueueNameBody request;
-            if (!ReadFrame(&connection, &header, body, sizeof(body)) ||
-                header.type != (uint8_t)MessageType::PAIR_HELLO ||
-                !DeserializeQueueNameBody(body, &request))
-            {
-                continue;
-            }
-
-            PortBody reply;
-            reply.port = peerPort_;
-            uint8_t replyBytes[CONNECT_REPLY_BODY_SIZE];
-            if (SerializePortBody(&reply, replyBytes) &&
-                WriteFrame(&connection, (uint8_t)MessageType::PAIR_HELLO_REPLY, replyBytes, sizeof(replyBytes)))
-            {
-                ScopedLock<CriticalSection> guard(lock_);
-                ++pairCount_;
-            }
-        }
-    }
-
-    /** @brief Fake Copy-QueueProc: accept the queue process, record DATA, answer ACK. */
-    void ServePeer()
-    {
-        if (!peerListener_.Accept(&peer_))
-        {
-            return;
-        }
-        for (;;)
-        {
-            FrameHeader header;
-            uint8_t bytes[DATA_BODY_SIZE];
-            DataBody data;
-            if (!ReadFrame(&peer_, &header, bytes, sizeof(bytes)) ||
-                header.type != (uint8_t)MessageType::DATA || header.bodyLength != DATA_BODY_SIZE ||
-                !DeserializeDataBody(bytes, &data))
-            {
-                return;
-            }
-
-            ScopedLock<CriticalSection> guard(lock_);
-            if (receivedCount_ < FAKE_COPY_MAX_MESSAGES)
-            {
-                received_[receivedCount_++] = data;
-            }
-            if (failure_ == FAKE_COPY_CLOSE_ON_DATA)
-            {
-                peer_.Close();   // Copy went away before it could store and acknowledge the message
-                return;
-            }
-            if (failure_ == FAKE_COPY_ERROR_ON_DATA)
-            {
-                failure_ = FAKE_COPY_NO_FAILURE;   // only the first DATA fails
-                if (!SendErrorFrame(ERR_UNKNOWN))
-                {
-                    return;
-                }
-                continue;   // no ACK for this message; keep reading to see whether more DATA comes
-            }
-            if (holdAcks_)
-            {
-                if (heldCount_ < FAKE_COPY_MAX_MESSAGES)
-                {
-                    held_[heldCount_++] = data.messageId;
-                }
-            }
-            else if (!SendAckLocked(data.messageId))
-            {
-                return;
-            }
-        }
-    }
-
-    /** @brief Send ACK(messageId); lock_ is held, so ACKs from two threads never interleave. */
-    bool SendAckLocked(uint64_t messageId)
-    {
-        if (unknownAckBeforeFirst_ && !unknownAckSent_)
-        {
-            unknownAckSent_ = true;
-            if (!SendAckFrame(424242))   // no such message: the queue process must ignore it
-            {
-                return false;
-            }
-        }
-        return SendAckFrame(messageId);
-    }
-
-    bool SendErrorFrame(uint16_t errorCode)
-    {
-        ErrorBody error;
-        error.errorCode = errorCode;
-        uint8_t bytes[ERROR_BODY_SIZE];
-        return SerializeErrorBody(&error, bytes) &&
-               WriteFrame(&peer_, (uint8_t)MessageType::ERROR_MSG, bytes, sizeof(bytes));
-    }
-
-    bool SendAckFrame(uint64_t messageId)
-    {
-        AckBody ack;
-        ack.messageId = messageId;
-        uint8_t bytes[ACK_BODY_SIZE];
-        return SerializeAckBody(&ack, bytes) &&
-               WriteFrame(&peer_, (uint8_t)MessageType::ACK, bytes, sizeof(bytes));
-    }
-
-    TcpListener master_;
-    TcpListener peerListener_;
-    TcpConnection peer_;
-    uint16_t peerPort_;
-    Thread masterThread_;
-    Thread peerThread_;
-    CriticalSection lock_;
-    uint32_t pairCount_;
-    DataBody received_[FAKE_COPY_MAX_MESSAGES];
-    uint32_t receivedCount_;
-    bool holdAcks_;
-    uint64_t held_[FAKE_COPY_MAX_MESSAGES];
-    uint32_t heldCount_;
-    bool unknownAckBeforeFirst_;
-    bool unknownAckSent_;
-    FakeCopyFailure failure_;
-};
-
-// ---------------------------------------------------------------------------------------------
-// Helpers for the real OriginalQueueProc.exe
-// ---------------------------------------------------------------------------------------------
-
-/** @brief Terminates the queue process when the test returns, also after a failed ASSERT. */
-struct QueueProcGuard
-{
-    uint32_t processId;
-
-    QueueProcGuard() : processId(0) {}
-    ~QueueProcGuard()
-    {
-        if (processId != 0)
-        {
-            TerminateById(processId);
-        }
-    }
-    QueueProcGuard(const QueueProcGuard&) = delete;
-    QueueProcGuard& operator=(const QueueProcGuard&) = delete;
-};
-
-/** @brief Start OriginalQueueProc.exe for queueName the same way OriginalMaster does. */
-static bool StartQueueProc(const char* queueName, QueueProcGuard* guard, uint16_t* port)
-{
-    char path[MAX_PATH];
-    ProcessLauncher launcher;
-    return BuildSiblingPath("OriginalQueueProc.exe", path, MAX_PATH) &&
-           launcher.Launch(path, queueName, QUEUE_PROC_READY_TIMEOUT_MS, &guard->processId, port);
-}
-
-/** @brief Send one DEVICE_DATA frame, the way ClientLib.SendMessage does. */
-static bool SendDeviceData(TcpConnection* device, uint32_t deviceNumber, uint32_t sequence)
-{
-    DataBody body = MakeMeasurement(deviceNumber, sequence);
-    uint8_t bytes[DATA_BODY_SIZE];
-    return SerializeDataBody(&body, bytes) &&
-           WriteFrame(device, (uint8_t)MessageType::DEVICE_DATA, bytes, sizeof(bytes));
-}
-
-/** @brief Check that the fake Copy received exactly IDs 1..count, in this order, each once. */
+/** @brief Check that the fake Copy received exactly IDs 1..count, in this order, each once (no resend). */
 static bool ReceivedIdsAreOneToCount(FakeCopy* copy, uint32_t count)
 {
-    if (copy->ReceivedCount() != count)
+    if (copy->FrameCount() != count)
     {
-        printf("expected %u DATA frames, got %u\n", (unsigned int)count, (unsigned int)copy->ReceivedCount());
+        printf("expected %u DATA frames, got %u\n", (unsigned int)count, (unsigned int)copy->FrameCount());
         return false;
     }
     for (uint32_t i = 0; i < count; ++i)
     {
-        if (copy->Received(i).messageId != (uint64_t)i + 1)
+        if (copy->Frame(i).messageId != (uint64_t)i + 1)
         {
             printf("DATA #%u has messageId %llu\n", (unsigned int)i,
-                (unsigned long long)copy->Received(i).messageId);
+                (unsigned long long)copy->Frame(i).messageId);
             return false;
         }
     }
     return true;
-}
-
-/** @brief NtQueryInformationThread from ntdll (no import library is needed for one call). */
-typedef LONG (NTAPI* NtQueryInformationThreadFunction)(HANDLE, ULONG, PVOID, ULONG, PULONG);
-/** @brief THREADINFOCLASS value that returns the thread's start address. */
-#define THREAD_QUERY_WIN32_START_ADDRESS 9
-
-/** @brief Find the address range of the process's .exe image (its first module); false on error. */
-static bool GetExeImageRange(uint32_t processId, uintptr_t* base, uintptr_t* end)
-{
-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, processId);
-    if (snapshot == INVALID_HANDLE_VALUE)
-    {
-        return false;
-    }
-    MODULEENTRY32 module;
-    module.dwSize = sizeof(module);
-    bool ok = Module32First(snapshot, &module) != FALSE;
-    if (ok)
-    {
-        *base = (uintptr_t)module.modBaseAddr;
-        *end = *base + module.modBaseSize;
-    }
-    CloseHandle(snapshot);
-    return ok;
-}
-
-/**
- * @brief Count the threads of a process: all of them, and those started by our own code.
- *
- * Windows adds threads of its own to every new process: the parallel DLL loader keeps about three
- * ntdll worker threads for roughly 30 s after start. They are not part of the design's thread
- * count, so a thread counts as ours only if its start address lies in the .exe image (the main
- * thread starts in the CRT entry point, CreateThread threads in our thread functions).
- * @return false on error.
- */
-static bool CountThreads(uint32_t processId, uint32_t* ownThreads, uint32_t* allThreads)
-{
-    NtQueryInformationThreadFunction query = (NtQueryInformationThreadFunction)(void*)
-        GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
-    uintptr_t imageBase = 0;
-    uintptr_t imageEnd = 0;
-    if (query == NULL || !GetExeImageRange(processId, &imageBase, &imageEnd))
-    {
-        return false;
-    }
-
-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snapshot == INVALID_HANDLE_VALUE)
-    {
-        return false;
-    }
-    *ownThreads = 0;
-    *allThreads = 0;
-    bool ok = true;
-    THREADENTRY32 entry;
-    entry.dwSize = sizeof(entry);
-    if (Thread32First(snapshot, &entry))
-    {
-        do
-        {
-            if (entry.th32OwnerProcessID != processId)
-            {
-                continue;
-            }
-            ++*allThreads;
-            HANDLE thread = OpenThread(THREAD_QUERY_INFORMATION, FALSE, entry.th32ThreadID);
-            if (thread == NULL)
-            {
-                continue;   // the thread has just exited
-            }
-            uintptr_t startAddress = 0;
-            if (query(thread, THREAD_QUERY_WIN32_START_ADDRESS, &startAddress, sizeof(startAddress), NULL) != 0)
-            {
-                ok = false;
-            }
-            else if (startAddress >= imageBase && startAddress < imageEnd)
-            {
-                ++*ownThreads;
-            }
-            CloseHandle(thread);
-        } while (Thread32Next(snapshot, &entry));
-    }
-    CloseHandle(snapshot);
-    return ok;
-}
-
-/** @brief Wait until the process has exactly expected threads of its own; returns the last count seen. */
-static uint32_t WaitForOwnThreadCount(uint32_t processId, uint32_t expected, DWORD timeoutMs)
-{
-    ULONGLONG deadline = GetTickCount64() + timeoutMs;
-    uint32_t own = 0;
-    uint32_t all = 0;
-    for (;;)
-    {
-        if (!CountThreads(processId, &own, &all))
-        {
-            own = 0;
-        }
-        if (own == expected || GetTickCount64() >= deadline)
-        {
-            break;
-        }
-        Sleep(50);
-    }
-    printf("  OriginalQueueProc threads: %u own (expected %u), %u in total\n",
-        (unsigned int)own, (unsigned int)expected, (unsigned int)all);
-    return own;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -626,6 +184,8 @@ static uint32_t WaitForOwnThreadCount(uint32_t processId, uint32_t expected, DWO
 
 TEST(OriginalQueueProcForwardsHundredMessages)
 {
+    TestDataDir data;   // first: removed last, after the queue process has ended
+    ASSERT_TRUE(data.IsReady());
     SocketInit sockets;
     FakeCopy copy;
     ASSERT_TRUE(copy.Start());
@@ -640,13 +200,13 @@ TEST(OriginalQueueProcForwardsHundredMessages)
         ASSERT_TRUE(SendDeviceData(&device, 7, i));
     }
 
-    ASSERT_TRUE(copy.WaitForReceived(100, DELIVERY_TIMEOUT_MS));
+    ASSERT_TRUE(copy.WaitForFrames(100, DELIVERY_TIMEOUT_MS));
     Sleep(100);   // nothing more may arrive: every message is sent exactly once
     ASSERT_TRUE(ReceivedIdsAreOneToCount(&copy, 100));
     ASSERT_EQ(copy.PairCount(), 1u);
 
     // The full measurement reaches the Copy unchanged, with the ID assigned by the queue process.
-    DataBody last = copy.Received(99);
+    DataBody last = copy.Frame(99);
     DataBody expected = MakeMeasurement(7, 99);
     ASSERT_EQ(last.deviceNumber, 7u);
     ASSERT_TRUE(last.current == expected.current);
@@ -655,8 +215,12 @@ TEST(OriginalQueueProcForwardsHundredMessages)
     return true;
 }
 
-TEST(OriginalQueueProcSendsOneMessageAtATime)
+TEST(OriginalQueueProcSendsWithoutWaitingAndIgnoresUnknownAck)
 {
+    // Step 3 version: only DATA 1 arrived while its ACK was held. With the Step 4 window all 5 are sent
+    // without waiting (the window limit itself is tested in OriginalQueueProcSendWindowIsSixtyFour).
+    TestDataDir data;   // first: removed last, after the queue process has ended
+    ASSERT_TRUE(data.IsReady());
     SocketInit sockets;
     FakeCopy copy;
     ASSERT_TRUE(copy.Start());
@@ -673,15 +237,17 @@ TEST(OriginalQueueProcSendsOneMessageAtATime)
         ASSERT_TRUE(SendDeviceData(&device, 3, i));
     }
 
-    // Without an ACK for message 1 the queue process must not send message 2.
-    ASSERT_TRUE(copy.WaitForReceived(1, DELIVERY_TIMEOUT_MS));
-    Sleep(500);
-    ASSERT_EQ(copy.ReceivedCount(), 1u);
+    // All 5 are in flight at once, in ID order, although no ACK has arrived.
+    ASSERT_TRUE(copy.WaitForFrames(5, DELIVERY_TIMEOUT_MS));
+    ASSERT_TRUE(ReceivedIdsAreOneToCount(&copy, 5));
 
-    // An ACK for an unknown ID (sent first) is ignored; the real ACK lets the rest through.
-    ASSERT_TRUE(copy.ReleaseAcks());
-    ASSERT_TRUE(copy.WaitForReceived(5, DELIVERY_TIMEOUT_MS));
-    Sleep(100);
+    // An ACK for an unknown ID (sent first) is ignored; the real ACKs are all processed (one ACKED
+    // record each) and nothing is sent again.
+    ASSERT_TRUE(copy.ReleaseAcks(false));
+    char logPath[MAX_PATH];
+    ASSERT_TRUE(data.LogPath("step3-one-at-a-time", logPath, MAX_PATH));
+    ASSERT_TRUE(WaitForLogRecords(logPath, 5, 5, DELIVERY_TIMEOUT_MS));
+    Sleep(200);
     ASSERT_TRUE(ReceivedIdsAreOneToCount(&copy, 5));
     return true;
 }
@@ -714,6 +280,8 @@ static DWORD WINAPI DeviceThread(LPVOID parameter)
 
 TEST(OriginalQueueProcManyDevicesNoLossNoDuplicates)
 {
+    TestDataDir data;   // first: removed last, after the queue process has ended
+    ASSERT_TRUE(data.IsReady());
     SocketInit sockets;
     FakeCopy copy;
     ASSERT_TRUE(copy.Start());
@@ -737,7 +305,7 @@ TEST(OriginalQueueProcManyDevicesNoLossNoDuplicates)
     }
 
     const uint32_t total = DEVICE_THREADS * MESSAGES_PER_DEVICE;
-    ASSERT_TRUE(copy.WaitForReceived(total, DELIVERY_TIMEOUT_MS));
+    ASSERT_TRUE(copy.WaitForFrames(total, DELIVERY_TIMEOUT_MS));
     Sleep(100);
     ASSERT_TRUE(ReceivedIdsAreOneToCount(&copy, total));   // no loss, no duplicate, increasing IDs
 
@@ -745,7 +313,7 @@ TEST(OriginalQueueProcManyDevicesNoLossNoDuplicates)
     memset(perDevice, 0, sizeof(perDevice));
     for (uint32_t i = 0; i < total; ++i)
     {
-        uint32_t device = copy.Received(i).deviceNumber - 100;
+        uint32_t device = copy.Frame(i).deviceNumber - 100;
         ASSERT_TRUE(device < DEVICE_THREADS);
         ++perDevice[device];
     }
@@ -758,6 +326,8 @@ TEST(OriginalQueueProcManyDevicesNoLossNoDuplicates)
 
 TEST(OriginalQueueProcWaitsForCopyThenDelivers)
 {
+    TestDataDir data;   // first: removed last, after the queue process has ended
+    ASSERT_TRUE(data.IsReady());
     SocketInit sockets;
     FakeCopy copy;   // not started yet: the Copy side is down when the queue process starts
     QueueProcGuard queueProc;
@@ -773,85 +343,22 @@ TEST(OriginalQueueProcWaitsForCopyThenDelivers)
     Sleep(800);   // more than one pairing attempt fails meanwhile
 
     ASSERT_TRUE(copy.Start());
-    ASSERT_TRUE(copy.WaitForReceived(5, DELIVERY_TIMEOUT_MS));
+    ASSERT_TRUE(copy.WaitForFrames(5, DELIVERY_TIMEOUT_MS));
     Sleep(100);
     ASSERT_TRUE(ReceivedIdsAreOneToCount(&copy, 5));   // the queued messages were kept, not dropped
     ASSERT_EQ(copy.PairCount(), 1u);
     return true;
 }
 
-/** @brief Connect a new device and send one measurement: proves the queue process still serves devices. */
-static bool DeviceCanStillSend(uint16_t port)
-{
-    TcpConnection device;
-    return device.Connect("127.0.0.1", port) && SendDeviceData(&device, 9, 0);
-}
-
-TEST(OriginalQueueProcStopsWhenCopyClosesConnection)
-{
-    SocketInit sockets;
-    FakeCopy copy;
-    copy.FailOnFirstData(FAKE_COPY_CLOSE_ON_DATA);
-    ASSERT_TRUE(copy.Start());
-    QueueProcGuard queueProc;
-    uint16_t port = 0;
-    ASSERT_TRUE(StartQueueProc("step3-copy-closes", &queueProc, &port));
-
-    TcpConnection device;
-    ASSERT_TRUE(device.Connect("127.0.0.1", port));
-    for (uint32_t i = 0; i < 5; ++i)
-    {
-        ASSERT_TRUE(SendDeviceData(&device, 5, i));
-    }
-
-    // The Copy closes the connection after DATA 1 without an ACK. Message 1 is never acknowledged,
-    // so it stays pending; no further DATA is sent and, in Step 3, there is no second pairing.
-    ASSERT_TRUE(copy.WaitForReceived(1, DELIVERY_TIMEOUT_MS));
-    Sleep(1000);   // longer than two pairing retries
-    ASSERT_EQ(copy.ReceivedCount(), 1u);
-    ASSERT_EQ(copy.Received(0).messageId, 1u);
-    ASSERT_EQ(copy.PairCount(), 1u);
-
-    // The process survives the broken connection and still accepts devices.
-    ASSERT_TRUE(DeviceCanStillSend(port));
-    ASSERT_TRUE(SendDeviceData(&device, 5, 5));
-    return true;
-}
-
-TEST(OriginalQueueProcTreatsCopyErrorAsBrokenConnection)
-{
-    SocketInit sockets;
-    FakeCopy copy;
-    copy.FailOnFirstData(FAKE_COPY_ERROR_ON_DATA);
-    ASSERT_TRUE(copy.Start());
-    QueueProcGuard queueProc;
-    uint16_t port = 0;
-    ASSERT_TRUE(StartQueueProc("step3-copy-error", &queueProc, &port));
-
-    TcpConnection device;
-    ASSERT_TRUE(device.Connect("127.0.0.1", port));
-    for (uint32_t i = 0; i < 5; ++i)
-    {
-        ASSERT_TRUE(SendDeviceData(&device, 6, i));
-    }
-
-    // The Copy answers DATA 1 with ERROR_MSG instead of ACK and keeps the connection open.
-    ASSERT_TRUE(copy.WaitForReceived(1, DELIVERY_TIMEOUT_MS));
-    Sleep(300);
-
-    // After an ERROR_MSG the queue process must treat the connection as broken and stop reading it.
-    // A late ACK for message 1 therefore changes nothing: if the ERROR_MSG were only logged, this ACK
-    // would be accepted and DATA 2 would follow.
-    ASSERT_TRUE(copy.SendAckNow(1));
-    Sleep(1000);
-    ASSERT_EQ(copy.ReceivedCount(), 1u);
-    ASSERT_EQ(copy.PairCount(), 1u);
-    ASSERT_TRUE(DeviceCanStillSend(port));
-    return true;
-}
+// OriginalQueueProcStopsWhenCopyClosesConnection and OriginalQueueProcTreatsCopyErrorAsBrokenConnection
+// (Step 3: no second pairing after a broken connection) are replaced in Step 4 by
+// OriginalQueueProcReconnectsWhenCopyCloses and OriginalQueueProcReconnectsAfterCopyError, because the
+// queue process now pairs again and resends.
 
 TEST(OriginalQueueProcRejectsInvalidDeviceFrames)
 {
+    TestDataDir data;   // first: removed last, after the queue process has ended
+    ASSERT_TRUE(data.IsReady());
     SocketInit sockets;
     QueueProcGuard queueProc;
     uint16_t port = 0;
@@ -889,6 +396,8 @@ TEST(OriginalQueueProcRejectsInvalidDeviceFrames)
 
 TEST(OriginalQueueProcHasDevicesPlusThreeThreads)
 {
+    TestDataDir data;   // first: removed last, after the queue process has ended
+    ASSERT_TRUE(data.IsReady());
     SocketInit sockets;
     QueueProcGuard queueProc;
     uint16_t port = 0;
@@ -920,6 +429,8 @@ TEST(OriginalQueueProcHasDevicesPlusThreeThreads)
 
 TEST(ClientLibSendMessageEndToEnd)
 {
+    TestDataDir data;   // first: removed last, after the queue process has ended
+    ASSERT_TRUE(data.IsReady());
     SocketInit sockets;
     FakeCopy copy;
     ASSERT_TRUE(copy.Start());
@@ -948,10 +459,10 @@ TEST(ClientLibSendMessageEndToEnd)
         measurement = MakeMeasurement(42, i);
         ASSERT_TRUE(SendMessage(&measurement, (int)sizeof(measurement)));
     }
-    ASSERT_TRUE(copy.WaitForReceived(100, DELIVERY_TIMEOUT_MS));
+    ASSERT_TRUE(copy.WaitForFrames(100, DELIVERY_TIMEOUT_MS));
     Sleep(100);
     ASSERT_TRUE(ReceivedIdsAreOneToCount(&copy, 100));
-    ASSERT_EQ(copy.Received(0).deviceNumber, 42u);
+    ASSERT_EQ(copy.Frame(0).deviceNumber, 42u);
     return true;
 }
 

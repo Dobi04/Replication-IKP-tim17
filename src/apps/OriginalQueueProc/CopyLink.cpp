@@ -67,8 +67,9 @@ static bool RequestCopyPort(const char* host, const char* queueName, uint16_t* p
 }
 
 CopyLink::CopyLink()
-    : connected_(true, false),
-      broken_(0)
+    : sessionStarted_(false, false),
+      readerStopped_(false, false),
+      broken_(1)   // no session yet
 {
 }
 
@@ -94,7 +95,14 @@ bool CopyLink::Pair(const char* queueName)
     }
 
     printf("[OriginalQueueProc %s] paired with Copy-QueueProc %s:%u\n", queueName, host, (unsigned int)port);
-    connected_.Set();   // the ACK thread may start reading only now
+    InterlockedExchange(&broken_, 0);
+    if (!sessionStarted_.Set())   // the ACK thread may start reading only now
+    {
+        printf("[OriginalQueueProc %s] cannot wake the ACK thread: %lu\n", queueName, GetLastError());
+        connection_.Close();      // the ACK thread never saw this session
+        InterlockedExchange(&broken_, 1);
+        return false;
+    }
     return true;
 }
 
@@ -105,14 +113,37 @@ bool CopyLink::SendData(const DataBody& body)
            WriteFrame(&connection_, (uint8_t)MessageType::DATA, bytes, sizeof(bytes));
 }
 
-bool CopyLink::WaitConnected(DWORD timeoutMs)
+void CopyLink::Disconnect()
 {
-    return connected_.Wait(timeoutMs) == WAIT_OBJECT_0;
+    MarkBroken();
+    // Ends a ReadFrame blocked in the ACK thread; if the peer already reset the connection there is
+    // nothing to shut down and the ACK thread has failed (or will fail) its read anyway.
+    (void)connection_.Shutdown();
+    if (readerStopped_.Wait(INFINITE) != WAIT_OBJECT_0)
+    {
+        // Cannot happen with a valid event; never close a socket the ACK thread may still read.
+        printf("[OriginalQueueProc] waiting for the ACK thread failed: %lu\n", GetLastError());
+        return;
+    }
+    connection_.Close();
+}
+
+bool CopyLink::WaitSessionStarted(DWORD timeoutMs)
+{
+    return sessionStarted_.Wait(timeoutMs) == WAIT_OBJECT_0;
 }
 
 bool CopyLink::ReadFrame(FrameHeader* header, uint8_t* body, uint32_t capacity)
 {
     return ::ReadFrame(&connection_, header, body, capacity);
+}
+
+void CopyLink::ReaderStopped()
+{
+    if (!readerStopped_.Set())
+    {
+        printf("[OriginalQueueProc] cannot signal that the ACK thread stopped: %lu\n", GetLastError());
+    }
 }
 
 void CopyLink::MarkBroken()

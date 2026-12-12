@@ -1,0 +1,117 @@
+#pragma once
+
+// Helpers shared by the tests that run the real OriginalQueueProc.exe (Step 3 and Step 4 tests).
+
+#include "Common/Protocol.h"
+#include "Net/TcpConnection.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
+#include <stdint.h>
+
+/** @brief Environment variable read by OriginalQueueProc.exe for its log folder (see LocalLog.h). */
+#define TEST_DATA_DIR_ENV "REPLICATION_ORIGINAL_DATA_DIR"
+/** @brief Default wait for messages to arrive at the fake Copy. */
+#define DELIVERY_TIMEOUT_MS 15000
+
+/** @brief Build a measurement; messageId is set to a value the queue must ignore. */
+DataBody MakeMeasurement(uint32_t deviceNumber, uint32_t sequence);
+
+/** @brief Return true if two bodies carry the same measurement (deviceNumber and the three values). */
+bool SameMeasurement(const DataBody& a, const DataBody& b);
+
+/**
+ * @brief Fresh, empty log folder for one test: "%TEMP%\ikp17-<pid>-<n>".
+ * The constructor creates it and points TEST_DATA_DIR_ENV at it (queue processes started afterwards
+ * inherit it); the destructor restores the previous value and deletes the folder with its files.
+ * Declare it before the guards that terminate the queue processes, so they end first and release
+ * their log files.
+ */
+class TestDataDir
+{
+public:
+    TestDataDir();
+    ~TestDataDir();
+    TestDataDir(const TestDataDir&) = delete;
+    TestDataDir& operator=(const TestDataDir&) = delete;
+
+    /** @brief Return true if the folder exists and the variable was set. */
+    bool IsReady() const;
+    /** @brief Return the folder path. */
+    const char* Path() const;
+    /** @brief Build "<folder>\<queueName>.log". */
+    bool LogPath(const char* queueName, char* path, DWORD capacity) const;
+    /** @brief Delete the folder and its files now (also done by the destructor); false if something is left. */
+    bool Remove();
+
+private:
+    char path_[MAX_PATH];
+    char previous_[MAX_PATH];
+    bool hadPrevious_;
+    bool ready_;
+    bool removed_;
+};
+
+/** @brief Number of test data folders that could not be deleted (reported by main). */
+uint32_t LeftoverDataDirCount();
+
+/** @brief Terminates the queue process when the test returns, also after a failed ASSERT. */
+struct QueueProcGuard
+{
+    uint32_t processId;
+
+    QueueProcGuard() : processId(0) {}
+    ~QueueProcGuard() { Terminate(); }
+    /** @brief Terminate the process now (and wait until it has exited). */
+    void Terminate();
+    QueueProcGuard(const QueueProcGuard&) = delete;
+    QueueProcGuard& operator=(const QueueProcGuard&) = delete;
+};
+
+/** @brief Start OriginalQueueProc.exe for queueName the same way OriginalMaster does. */
+bool StartQueueProc(const char* queueName, QueueProcGuard* guard, uint16_t* port);
+
+/** @brief Send one DEVICE_DATA frame, the way ClientLib.SendMessage does. */
+bool SendDeviceData(TcpConnection* device, uint32_t deviceNumber, uint32_t sequence);
+
+/** @brief Connect a new device and send one measurement: proves the queue process still serves devices. */
+bool DeviceCanStillSend(uint16_t port);
+
+/**
+ * @brief Count the threads of a process: all of them, and those started by our own code (start address
+ * in the .exe image; Windows' parallel loader threads are not counted). @return false on error.
+ */
+bool CountThreads(uint32_t processId, uint32_t* ownThreads, uint32_t* allThreads);
+
+/** @brief Wait until the process has exactly expected threads of its own; returns the last count seen. */
+uint32_t WaitForOwnThreadCount(uint32_t processId, uint32_t expected, DWORD timeoutMs);
+
+/** @brief Valid records found by ReadLogFile. */
+struct LogFileSummary
+{
+    uint32_t dataRecords;
+    uint32_t ackedRecords;
+    uint64_t validBytes;     // length of the valid prefix
+    uint64_t fileBytes;      // file size
+    uint64_t maxDataId;
+};
+
+/**
+ * @brief Read a LocalLog file the way LocalLog::Recover does (without changing it); also works while
+ * the queue process has it open. @return false if the file cannot be opened or read.
+ */
+bool ReadLogFile(const char* path, LogFileSummary* summary);
+
+/** @brief Wait until the log at path has at least dataRecords DATA and ackedRecords ACKED records. */
+bool WaitForLogRecords(const char* path, uint32_t dataRecords, uint32_t ackedRecords, DWORD timeoutMs);
+
+/** @brief Build a complete DATA log record (LOG_DATA_RECORD_SIZE bytes). */
+void BuildDataRecord(const DataBody& body, uint8_t* record);
+/** @brief Build a complete ACKED log record (LOG_ACKED_RECORD_SIZE bytes). */
+void BuildAckedRecord(uint64_t messageId, uint8_t* record);
+/** @brief Create (or replace) a file with exactly these bytes. */
+bool WriteWholeFile(const char* path, const uint8_t* bytes, uint32_t length);
+/** @brief Return the size of a file, or -1 on error. */
+int64_t FileSize(const char* path);

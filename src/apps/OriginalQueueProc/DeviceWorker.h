@@ -9,9 +9,12 @@ struct QueueProcContext;
  * @brief Worker for one connected device: one object and one thread per device connection.
  *
  * Reads DEVICE_DATA frames (DataBody, 24 B), ignores the incoming messageId and puts a copy of the
- * measurement into the pending queue, which assigns the real messageId. When the queue is full the
+ * measurement into the pending queue, which assigns the real messageId and writes the durable
+ * DATA record before the message can be sent. When the queue is full the
  * worker waits, so the device is slowed down by TCP instead of messages being dropped.
  * A frame of another type or size gets ERROR_MSG(ERR_BAD_FRAME) and the connection is closed.
+ * If the measurement cannot be written to the LocalLog, it is not queued: the device gets
+ * ERROR_MSG(ERR_UNKNOWN) and the connection is closed.
  *
  * Ownership: AcceptThread allocates the worker with new and accepts the connection into it.
  * After a successful Start the worker's own thread owns the object and deletes it when the

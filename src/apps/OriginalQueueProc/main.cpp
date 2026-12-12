@@ -5,19 +5,66 @@
 
 #include "AcceptThread.h"
 #include "AckThread.h"
+#include "LocalLog.h"
 #include "QueueProcContext.h"
 #include "SenderThread.h"
 
 #include <stdio.h>
 
 /**
- * @brief Original-QueueProc entry point (Step 3 version), started by OriginalMaster as
+ * @brief Open the queue's LocalLog, read it back and put the pending messages into the queue.
+ * Pending messages keep their IDs and are sent first after pairing; the next ID is maxIdLocal + 1.
+ * @return false if the log cannot be opened or read; the process must not accept devices then.
+ */
+static bool RecoverLocalLog(QueueProcContext* context)
+{
+    wchar_t path[LOCAL_LOG_PATH_CAPACITY];
+    if (!LocalLog::BuildPath(context->queueName, path, LOCAL_LOG_PATH_CAPACITY) || !context->log.Open(path))
+    {
+        fprintf(stderr, "[OriginalQueueProc %s] cannot open the local log: %lu\n",
+            context->queueName, GetLastError());
+        return false;
+    }
+
+    // Static: 24 KB, used once at startup; the queue copies the entries.
+    static DataBody recovered[PENDING_QUEUE_CAPACITY];
+    uint32_t pendingCount = 0;
+    uint64_t maxIdLocal = 0;
+    uint64_t discarded = 0;
+    if (!context->log.Recover(recovered, PENDING_QUEUE_CAPACITY, &pendingCount, &maxIdLocal, &discarded))
+    {
+        fprintf(stderr, "[OriginalQueueProc %s] cannot recover the local log\n", context->queueName);
+        return false;
+    }
+
+    // TODO(Step 5): the integrity update provides maxIdCopy; then nextId = max(maxIdCopy, maxIdLocal) + 1
+    // (contract section 9). Until then only the local log is known.
+    uint64_t nextMessageId = maxIdLocal + 1;
+    if (!context->pending.Restore(recovered, pendingCount, nextMessageId))
+    {
+        fprintf(stderr, "[OriginalQueueProc %s] cannot restore the pending messages\n", context->queueName);
+        return false;
+    }
+    context->pending.AttachLog(&context->log);
+
+    if (maxIdLocal > 0 || discarded > 0)
+    {
+        printf("[OriginalQueueProc %s] local log: %u pending message(s), next messageId %llu, "
+            "%llu invalid byte(s) cut off\n", context->queueName, (unsigned int)pendingCount,
+            (unsigned long long)nextMessageId, (unsigned long long)discarded);
+    }
+    return true;
+}
+
+/**
+ * @brief Original-QueueProc entry point (Step 4 version), started by OriginalMaster as
  * "OriginalQueueProc --queue <name> --ready-pipe <handle>".
  *
- * Listens on port 0, starts the sender and ACK threads, reports the assigned port through the
- * ready pipe, and then the main thread becomes the accept thread (one DeviceWorker per device).
+ * Reads its LocalLog back (pending messages and the next messageId), listens on port 0, starts the
+ * sender and ACK threads, reports the assigned port through the ready pipe, and then the main thread
+ * becomes the accept thread (one DeviceWorker per device).
  * With N connected devices the process has N + 3 threads: N workers, accept (main), sender, ACK.
- * @return 1 on bad arguments or if it cannot listen, start its threads or report its port;
+ * @return 1 on bad arguments or if it cannot recover its log, listen, start its threads or report its port;
  *         otherwise runs until terminated (graceful shutdown is Step 6).
  */
 int main(int argc, char* argv[])
@@ -29,6 +76,14 @@ int main(int argc, char* argv[])
     {
         fprintf(stderr, "usage: OriginalQueueProc %s <name> %s <handle>\n",
             QUEUE_PROC_ARG_QUEUE, QUEUE_PROC_ARG_READY_PIPE);
+        return 1;
+    }
+
+    // The device port is reported only after the log is recovered (design v3: the port opens after the
+    // message counter is restored).
+    if (!RecoverLocalLog(&context))
+    {
+        (void)ReportReadyPort(readyPipe, 0);   // only closes the pipe: the master sees the failure at once
         return 1;
     }
 
@@ -64,6 +119,6 @@ int main(int argc, char* argv[])
     printf("[OriginalQueueProc %s] listening on port %u\n", context.queueName, (unsigned int)port);
 
     AcceptThread acceptor;
-    acceptor.Run(&listener, &context);   // the main thread is the accept thread; does not return in Step 3
+    acceptor.Run(&listener, &context);   // the main thread is the accept thread; does not return before Step 6
     return 0;
 }

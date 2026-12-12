@@ -4,6 +4,7 @@
 #include "Common/Sync.h"
 
 #include "CopyLink.h"
+#include "LocalLog.h"
 #include "PendingQueue.h"
 
 /**
@@ -14,12 +15,13 @@
 struct QueueProcContext
 {
     /** @brief Construct the shared state; queueName is filled in by main. */
-    QueueProcContext() : ackReceived(false, false) { queueName[0] = '\0'; }
+    QueueProcContext() : senderWake(false, false) { queueName[0] = '\0'; }
     QueueProcContext(const QueueProcContext&) = delete;
     QueueProcContext& operator=(const QueueProcContext&) = delete;
 
     char queueName[QUEUE_NAME_MAX];   // own copy of the name (contract section 11)
-    PendingQueue pending;             // messages waiting for an ACK; written by device workers
+    LocalLog log;                     // durable DATA / ACKED records of this queue
+    PendingQueue pending;             // messages waiting for an ACK; writes DATA records to log
     CopyLink copy;                    // direct connection to Copy-QueueProc
-    Event ackReceived;                // auto reset: set by the ACK thread after each matching ACK
+    Event senderWake;                 // auto reset: new message, ACK or broken link; the sender also polls
 };
