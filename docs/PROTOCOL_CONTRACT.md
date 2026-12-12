@@ -237,9 +237,9 @@ A queue process always runs on the same machine as the master that started it, s
 
 | Decision | A | B | Date |
 |---|---|---|---|
-| Frame and message-type contract | [ ] | [ ] | |
-| Control-message body format | [ ] | [ ] | |
-| Integrity-batch marker and ordering | [ ] | [ ] | |
-| Log format and tail-truncation rule | [ ] | [ ] | |
-| Queue names, CONNECT errors, host selection (Section 13) | [ ] | [ ] | |
+| Frame and message-type contract | [x] | [ ] | A: 2026-12-12 |
+| Control-message body format | [x] | [ ] | A: 2026-12-12 |
+| Integrity-batch marker and ordering | [x] | [ ] | A: 2026-12-12 |
+| Log format and tail-truncation rule | [x] | [ ] | A: 2026-12-12 |
+| Queue names, CONNECT errors, host selection, direct connection (Section 13) | [x] | [ ] | A: 2026-12-12 |
 | Freeze date | [ ] | [ ] | |
