@@ -31,7 +31,8 @@ On `a/step-3-original-queue-proc`, on top of `development` at `5c51f87`:
 | `46026a6` | `feat(clientlib)`: `SendMessage` |
 | `5e031b5` | `docs(contract)`: `REPLICATION_COPY_HOST`, Section 13.4 |
 | `57fee63` | `test(original-queue-proc)`: Step 3 tests, `ProcessTestHelpers` |
-| (this file) | `docs(status)`: Step 3 Member A status |
+| `9c68cb3`, `3f0a6ad`, `1bee7c1` | `docs`: Step 3 Member A status; Member A ticked the contract approvals |
+| (after the PR #5 review) | `fix(original-queue-proc)`: `ERROR_MSG` from Copy breaks the link; tests for a closing / failing Copy; contract 13.4 and this status updated |
 
 ## 3. Implemented Components
 
@@ -45,7 +46,7 @@ On `a/step-3-original-queue-proc`, on top of `development` at `5c51f87`:
 | `AcceptThread.h/.cpp` | Accept loop: one `DeviceWorker` per accepted device. Runs on the process's main thread (see 3.3). Pauses 100 ms after a failed `Accept`. |
 | `DeviceWorker.h/.cpp` | One thread per device: reads `DEVICE_DATA` (24 B), ignores the device's `messageId`, `Enqueue`s the measurement. Another type or size gets `ERROR_MSG(ERR_BAD_FRAME)` and the connection is closed. The thread deletes its worker when the device leaves. |
 | `SenderThread.h/.cpp` | Pairs with the Copy side (retries every 500 ms while it is unreachable), then in a loop: oldest pending message -> `DATA` -> wait until it is removed by its ACK -> next. |
-| `AckThread.h/.cpp` | Waits for pairing, reads frames from `Copy-QueueProc`: `ACK` removes exactly that `messageId` and wakes the sender; an unknown ID is logged and ignored; `ERROR_MSG` is logged. |
+| `AckThread.h/.cpp` | Waits for pairing, reads frames from `Copy-QueueProc`: `ACK` removes exactly that `messageId` and wakes the sender; an unknown ID is logged and ignored. An `ERROR_MSG`, a closed connection or an invalid frame marks the link as broken and wakes the sender, which stops; the unacknowledged messages stay pending. |
 | `main.cpp` | Parses arguments, listens on port 0, starts the ACK and sender threads, reports the port through the ready pipe, then the main thread runs the accept loop. |
 
 ### 3.2 Path of One Message
@@ -114,6 +115,9 @@ Serialized with `Connect` by one lock.
 - 13.4 (new): the direct connection: nothing is sent before the first `DATA`; `DATA` / `ACK` on one
   connection; one message at a time in Step 3; `ACK` with the same `messageId` only after the durable
   write and `FlushFileBuffers`; unknown ACKs are ignored; `SendMessage` / `DEVICE_DATA` rules.
+- 13.4 after the PR #5 review: `PAIR_HELLO` is sent at startup and repeated every 500 ms until pairing
+  succeeds; if Copy cannot store a message it sends no `ACK` but `ERROR_MSG(ERR_UNKNOWN)` and closes the
+  connection; `Original-QueueProc` treats any `ERROR_MSG` on the direct connection as a broken connection.
 
 ### 3.6 Project Changes
 
@@ -137,14 +141,16 @@ Result: **0 errors, 0 warnings**.
 ## 5. Tests
 
 `bin\x64\Debug\Protocol.Tests.exe`, after checking that no `OriginalMaster.exe` / `OriginalQueueProc.exe`
-was running: exit code `0`, **56 PASS, 0 FAIL** (34 Step 1 + 11 Step 2 + 11 Step 3), the same in 3
-consecutive runs. No `OriginalMaster.exe` or `OriginalQueueProc.exe` was left running afterwards.
+was running: exit code `0`, **58 PASS, 0 FAIL** (34 Step 1 + 11 Step 2 + 13 Step 3), the same in 3
+consecutive runs after the PR #5 review changes. With the old `AckThread` (`ERROR_MSG` only logged) the new
+test `OriginalQueueProcTreatsCopyErrorAsBrokenConnection` fails, so it really covers the fix. No `OriginalMaster.exe` or `OriginalQueueProc.exe` was left running afterwards.
 
 ### 5.1 Test Double for the Copy Side
 
 `FakeCopy` in `OriginalQueueProcTests.cpp` replaces Member B's components, which do not exist yet:
 a fake `CopyMaster` on port 6000 answers `PAIR_HELLO` with the port of a fake `Copy-QueueProc`, which
-records every `DATA` frame and answers `ACK` (it can hold ACKs back, and send an ACK for an unknown ID).
+records every `DATA` frame and answers `ACK` (it can hold ACKs back, send an ACK for an unknown ID, close
+the connection on the first `DATA`, or answer the first `DATA` with `ERROR_MSG` instead of `ACK`).
 It follows contract Section 13.4, so it also describes what B's real Copy side must do. Milestone M2
 ("100 messages, all ACKed and durably stored") is verified only against this double until B's
 `CopyMaster` and `CopyQueueProc` exist.
@@ -160,6 +166,8 @@ It follows contract Section 13.4, so it also describes what B's real Copy side m
 | `OriginalQueueProcSendsOneMessageAtATime` | PASS | With ACKs held, only the first `DATA` arrives (checked for 500 ms); an ACK for an unknown ID is ignored; after the real ACKs all 5 arrive in order. |
 | `OriginalQueueProcManyDevicesNoLossNoDuplicates` | PASS | 10 devices x 100 messages at the same time: IDs exactly 1..1000, increasing, no loss, no duplicate; 100 per device. |
 | `OriginalQueueProcWaitsForCopyThenDelivers` | PASS | Copy side down at start: devices are accepted, messages are kept; after the Copy appears, pairing succeeds and all 5 arrive. |
+| `OriginalQueueProcStopsWhenCopyClosesConnection` | PASS | Copy closes the connection after DATA 1 without an ACK: no further DATA, no second pairing (Step 3), the process still accepts devices. |
+| `OriginalQueueProcTreatsCopyErrorAsBrokenConnection` | PASS | Copy answers DATA 1 with `ERROR_MSG` and keeps the connection: a late ACK for message 1 is no longer read, so DATA 2 is never sent; the process still accepts devices. |
 | `OriginalQueueProcRejectsInvalidDeviceFrames` | PASS | `DATA` from a device, and `DEVICE_DATA` with an 8-byte body, get `ERROR_MSG(ERR_BAD_FRAME)` and the connection is closed. |
 | `OriginalQueueProcHasDevicesPlusThreeThreads` | PASS | 3 own threads without devices, 13 with 10 devices, 3 again after they leave (measured: 6 / 16 / 6 in total, the extra 3 being Windows loader threads). |
 | `ClientLibSendMessageEndToEnd` | PASS | Real `OriginalMaster.exe` + `OriginalQueueProc.exe` + fake Copy: `Connect`, 100 x `SendMessage` -> IDs 1..100 at the Copy; `NULL` and wrong sizes rejected. |
@@ -185,6 +193,7 @@ It follows contract Section 13.4, so it also describes what B's real Copy side m
 | Item | Plan |
 |---|---|
 | `messageId` starts at 1 on every start of `Original-QueueProc` | Step 5: `max(maxIdCopy, maxIdLocal) + 1`. |
+| Until Step 5 a restart of `Original-QueueProc` loses messages: the new messages get IDs 1, 2, ... again, the Copy sees them as duplicates of the stored ones and acknowledges them without writing them, so the Original removes them although they were never stored | Step 5 (`messageId` continues after the highest stored ID). Do not restart the queue process against the real Copy before then. |
 | No reconnect: after the Copy connection breaks, sending stops; messages stay pending and devices block once the queue is full | Step 4 (retry/reconnect, resend). |
 | One message at a time, no send window | Step 4 (window of 64). |
 | No `LocalLog`: pending messages are lost if `Original-QueueProc` itself dies | Step 4. |
