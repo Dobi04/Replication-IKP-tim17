@@ -177,12 +177,21 @@ TEST(PendingQueueConcurrentProducersGetUniqueIncreasingIds)
 // FakeCopy: test double for CopyMaster + Copy-QueueProc
 // ---------------------------------------------------------------------------------------------
 
+/** @brief How the fake Copy-QueueProc reacts to the first DATA frame. */
+enum FakeCopyFailure
+{
+    FAKE_COPY_NO_FAILURE,      // ACK every DATA (unless ACKs are held)
+    FAKE_COPY_CLOSE_ON_DATA,   // record the first DATA, then close the connection without an ACK
+    FAKE_COPY_ERROR_ON_DATA    // record the first DATA, answer ERROR_MSG(ERR_UNKNOWN) instead of ACK, keep the connection
+};
+
 /** @brief Fake Copy side; see the comment at the top of the file. */
 class FakeCopy
 {
 public:
     FakeCopy() : peerPort_(0), pairCount_(0), receivedCount_(0), holdAcks_(false),
-        heldCount_(0), unknownAckBeforeFirst_(false), unknownAckSent_(false) {}
+        heldCount_(0), unknownAckBeforeFirst_(false), unknownAckSent_(false),
+        failure_(FAKE_COPY_NO_FAILURE) {}
     FakeCopy(const FakeCopy&) = delete;
     FakeCopy& operator=(const FakeCopy&) = delete;
 
@@ -247,6 +256,20 @@ public:
     {
         ScopedLock<CriticalSection> guard(lock_);
         unknownAckBeforeFirst_ = true;
+    }
+
+    /** @brief Make the fake Copy-QueueProc fail on the first DATA frame (call before the queue process pairs). */
+    void FailOnFirstData(FakeCopyFailure failure)
+    {
+        ScopedLock<CriticalSection> guard(lock_);
+        failure_ = failure;
+    }
+
+    /** @brief Send ACK(messageId) right now, e.g. a late ACK after an ERROR_MSG. */
+    bool SendAckNow(uint64_t messageId)
+    {
+        ScopedLock<CriticalSection> guard(lock_);
+        return SendAckFrame(messageId);
     }
 
     /** @brief Wait until at least count DATA frames arrived. */
@@ -352,6 +375,20 @@ private:
             {
                 received_[receivedCount_++] = data;
             }
+            if (failure_ == FAKE_COPY_CLOSE_ON_DATA)
+            {
+                peer_.Close();   // Copy went away before it could store and acknowledge the message
+                return;
+            }
+            if (failure_ == FAKE_COPY_ERROR_ON_DATA)
+            {
+                failure_ = FAKE_COPY_NO_FAILURE;   // only the first DATA fails
+                if (!SendErrorFrame(ERR_UNKNOWN))
+                {
+                    return;
+                }
+                continue;   // no ACK for this message; keep reading to see whether more DATA comes
+            }
             if (holdAcks_)
             {
                 if (heldCount_ < FAKE_COPY_MAX_MESSAGES)
@@ -380,6 +417,15 @@ private:
         return SendAckFrame(messageId);
     }
 
+    bool SendErrorFrame(uint16_t errorCode)
+    {
+        ErrorBody error;
+        error.errorCode = errorCode;
+        uint8_t bytes[ERROR_BODY_SIZE];
+        return SerializeErrorBody(&error, bytes) &&
+               WriteFrame(&peer_, (uint8_t)MessageType::ERROR_MSG, bytes, sizeof(bytes));
+    }
+
     bool SendAckFrame(uint64_t messageId)
     {
         AckBody ack;
@@ -404,6 +450,7 @@ private:
     uint32_t heldCount_;
     bool unknownAckBeforeFirst_;
     bool unknownAckSent_;
+    FakeCopyFailure failure_;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -730,6 +777,76 @@ TEST(OriginalQueueProcWaitsForCopyThenDelivers)
     Sleep(100);
     ASSERT_TRUE(ReceivedIdsAreOneToCount(&copy, 5));   // the queued messages were kept, not dropped
     ASSERT_EQ(copy.PairCount(), 1u);
+    return true;
+}
+
+/** @brief Connect a new device and send one measurement: proves the queue process still serves devices. */
+static bool DeviceCanStillSend(uint16_t port)
+{
+    TcpConnection device;
+    return device.Connect("127.0.0.1", port) && SendDeviceData(&device, 9, 0);
+}
+
+TEST(OriginalQueueProcStopsWhenCopyClosesConnection)
+{
+    SocketInit sockets;
+    FakeCopy copy;
+    copy.FailOnFirstData(FAKE_COPY_CLOSE_ON_DATA);
+    ASSERT_TRUE(copy.Start());
+    QueueProcGuard queueProc;
+    uint16_t port = 0;
+    ASSERT_TRUE(StartQueueProc("step3-copy-closes", &queueProc, &port));
+
+    TcpConnection device;
+    ASSERT_TRUE(device.Connect("127.0.0.1", port));
+    for (uint32_t i = 0; i < 5; ++i)
+    {
+        ASSERT_TRUE(SendDeviceData(&device, 5, i));
+    }
+
+    // The Copy closes the connection after DATA 1 without an ACK. Message 1 is never acknowledged,
+    // so it stays pending; no further DATA is sent and, in Step 3, there is no second pairing.
+    ASSERT_TRUE(copy.WaitForReceived(1, DELIVERY_TIMEOUT_MS));
+    Sleep(1000);   // longer than two pairing retries
+    ASSERT_EQ(copy.ReceivedCount(), 1u);
+    ASSERT_EQ(copy.Received(0).messageId, 1u);
+    ASSERT_EQ(copy.PairCount(), 1u);
+
+    // The process survives the broken connection and still accepts devices.
+    ASSERT_TRUE(DeviceCanStillSend(port));
+    ASSERT_TRUE(SendDeviceData(&device, 5, 5));
+    return true;
+}
+
+TEST(OriginalQueueProcTreatsCopyErrorAsBrokenConnection)
+{
+    SocketInit sockets;
+    FakeCopy copy;
+    copy.FailOnFirstData(FAKE_COPY_ERROR_ON_DATA);
+    ASSERT_TRUE(copy.Start());
+    QueueProcGuard queueProc;
+    uint16_t port = 0;
+    ASSERT_TRUE(StartQueueProc("step3-copy-error", &queueProc, &port));
+
+    TcpConnection device;
+    ASSERT_TRUE(device.Connect("127.0.0.1", port));
+    for (uint32_t i = 0; i < 5; ++i)
+    {
+        ASSERT_TRUE(SendDeviceData(&device, 6, i));
+    }
+
+    // The Copy answers DATA 1 with ERROR_MSG instead of ACK and keeps the connection open.
+    ASSERT_TRUE(copy.WaitForReceived(1, DELIVERY_TIMEOUT_MS));
+    Sleep(300);
+
+    // After an ERROR_MSG the queue process must treat the connection as broken and stop reading it.
+    // A late ACK for message 1 therefore changes nothing: if the ERROR_MSG were only logged, this ACK
+    // would be accepted and DATA 2 would follow.
+    ASSERT_TRUE(copy.SendAckNow(1));
+    Sleep(1000);
+    ASSERT_EQ(copy.ReceivedCount(), 1u);
+    ASSERT_EQ(copy.PairCount(), 1u);
+    ASSERT_TRUE(DeviceCanStillSend(port));
     return true;
 }
 
