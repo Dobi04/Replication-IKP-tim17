@@ -3,88 +3,140 @@
 #include <string.h>
 
 PendingQueue::PendingQueue()
-    : count_(0)
+    : head_(0),
+      usedSlots_(0),
+      pendingCount_(0),
+      nextMessageId_(1),   // Step 3: IDs start at 1 per process start; Step 5 restores max(copy, local) + 1
+      notEmpty_(true, false),
+      notFull_(true, true)
 {
-    for (uint32_t i = 0; i < 64; ++i)
+    memset(entries_, 0, sizeof(entries_));
+}
+
+void PendingQueue::UpdateEvents()
+{
+    // Both events are manual-reset and only changed under lock_, so a waiter that wakes up
+    // always re-checks the real state under the lock.
+    if (pendingCount_ > 0)
     {
-        entries_[i].occupied = false;
-        memset(&entries_[i].body, 0, sizeof(entries_[i].body));
+        notEmpty_.Set();
+    }
+    else
+    {
+        notEmpty_.Reset();
+    }
+
+    if (usedSlots_ < PENDING_QUEUE_CAPACITY)
+    {
+        notFull_.Set();
+    }
+    else
+    {
+        notFull_.Reset();
     }
 }
 
-bool PendingQueue::Add(const DataBody& body)
+bool PendingQueue::Enqueue(const DataBody& body, DWORD timeoutMs, uint64_t* assignedId)
 {
-    if (count_ >= 64)
+    for (;;)
     {
-        return false;
-    }
-
-    for (uint32_t i = 0; i < 64; ++i)
-    {
-        if (entries_[i].occupied)
         {
-            if (entries_[i].body.messageId == body.messageId)
+            ScopedLock<CriticalSection> guard(lock_);
+            if (usedSlots_ < PENDING_QUEUE_CAPACITY)
             {
-                return false;
+                uint32_t index = (head_ + usedSlots_) % PENDING_QUEUE_CAPACITY;
+                entries_[index].body = body;
+                entries_[index].body.messageId = nextMessageId_;   // the device's ID is never trusted
+                entries_[index].pending = true;
+                if (assignedId != NULL)
+                {
+                    *assignedId = nextMessageId_;
+                }
+                ++nextMessageId_;
+                ++usedSlots_;
+                ++pendingCount_;
+                UpdateEvents();
+                return true;
             }
         }
-    }
 
-    for (uint32_t i = 0; i < 64; ++i)
-    {
-        if (!entries_[i].occupied)
+        // Full: wait outside the lock until the ACK thread frees a slot.
+        if (notFull_.Wait(timeoutMs) != WAIT_OBJECT_0)
         {
-            entries_[i].body = body;
-            entries_[i].occupied = true;
-            ++count_;
-            return true;
+            return false;   // timeout (or a failed wait)
         }
     }
-
-    return false;
 }
 
-bool PendingQueue::Get(uint32_t index, DataBody* outBody) const
+bool PendingQueue::WaitOldest(DataBody* outBody, DWORD timeoutMs)
 {
     if (outBody == NULL)
     {
         return false;
     }
 
-    uint32_t currentIndex = 0;
-    for (uint32_t i = 0; i < 64; ++i)
+    for (;;)
     {
-        if (entries_[i].occupied)
         {
-            if (currentIndex == index)
+            ScopedLock<CriticalSection> guard(lock_);
+            if (pendingCount_ > 0)
             {
-                *outBody = entries_[i].body;
+                // Remove() always moves head_ past removed entries, so head_ is the oldest pending one.
+                *outBody = entries_[head_].body;
                 return true;
             }
-            ++currentIndex;
+        }
+
+        if (notEmpty_.Wait(timeoutMs) != WAIT_OBJECT_0)
+        {
+            return false;
         }
     }
+}
 
-    return false;
+int32_t PendingQueue::IndexOf(uint64_t messageId) const
+{
+    for (uint32_t i = 0; i < usedSlots_; ++i)
+    {
+        uint32_t index = (head_ + i) % PENDING_QUEUE_CAPACITY;
+        if (entries_[index].pending && entries_[index].body.messageId == messageId)
+        {
+            return (int32_t)index;
+        }
+    }
+    return -1;
 }
 
 bool PendingQueue::Remove(uint64_t messageId)
 {
-    for (uint32_t i = 0; i < 64; ++i)
+    ScopedLock<CriticalSection> guard(lock_);
+    int32_t index = IndexOf(messageId);
+    if (index < 0)
     {
-        if (entries_[i].occupied && entries_[i].body.messageId == messageId)
-        {
-            entries_[i].occupied = false;
-            memset(&entries_[i].body, 0, sizeof(entries_[i].body));
-            --count_;
-            return true;
-        }
+        return false;   // unknown ID or a second ACK for the same message
     }
 
-    return false;
+    entries_[index].pending = false;
+    --pendingCount_;
+
+    // Free the slots at the front; a hole in the middle is freed once the head reaches it.
+    while (usedSlots_ > 0 && !entries_[head_].pending)
+    {
+        head_ = (head_ + 1) % PENDING_QUEUE_CAPACITY;
+        --usedSlots_;
+    }
+    UpdateEvents();
+    return true;
+}
+
+bool PendingQueue::Contains(uint64_t messageId) const
+{
+    ScopedLock<CriticalSection> guard(lock_);
+    return IndexOf(messageId) >= 0;
 }
 
 uint32_t PendingQueue::Size() const
 {
-    return count_;
+    ScopedLock<CriticalSection> guard(lock_);
+    return pendingCount_;
 }
