@@ -29,8 +29,8 @@ static SocketInit& LibrarySockets()
     return sockets;
 }
 
-/** @brief Serializes Connect calls. */
-static CriticalSection& ConnectLock()
+/** @brief Serializes Connect and SendMessage, which share the queue connection. */
+static CriticalSection& ConnectionLock()
 {
     static CriticalSection lock;
     return lock;
@@ -106,7 +106,7 @@ bool Connect(const char* queueName)
         return false;
     }
 
-    ScopedLock<CriticalSection> guard(ConnectLock());
+    ScopedLock<CriticalSection> guard(ConnectionLock());
     TcpConnection& queue = QueueConnection();
     queue.Close();   // a new Connect always replaces the previous queue connection
 
@@ -121,8 +121,36 @@ bool Connect(const char* queueName)
     return queue.Connect(host, port);
 }
 
-// Step 3: SendMessage is not implemented yet.
-bool SendMessage(const void* message, int messageSize) { (void)message; (void)messageSize; return false; }
+// SendMessage copies the caller's DataBody field by field, so the in-memory layout only matters for the size check.
+static_assert(sizeof(DataBody) == DATA_BODY_SIZE, "SendMessage expects messageSize == sizeof(DataBody)");
+
+bool SendMessage(const void* message, int messageSize)
+{
+    if (message == NULL || messageSize != (int)sizeof(DataBody))
+    {
+        return false;
+    }
+
+    // The queue process assigns the real messageId; the device's value is sent but ignored.
+    uint8_t bytes[DATA_BODY_SIZE];
+    if (!SerializeDataBody(static_cast<const DataBody*>(message), bytes))
+    {
+        return false;
+    }
+
+    ScopedLock<CriticalSection> guard(ConnectionLock());
+    TcpConnection& queue = QueueConnection();
+    if (!queue.IsOpen())
+    {
+        return false;   // Connect was not called or did not succeed
+    }
+    if (!WriteFrame(&queue, (uint8_t)MessageType::DEVICE_DATA, bytes, sizeof(bytes)))
+    {
+        queue.Close();   // a partly written frame leaves the stream out of sync; Connect again to retry
+        return false;
+    }
+    return true;
+}
 
 bool GetMessages(void** outMessages, int* outCount)
 {
