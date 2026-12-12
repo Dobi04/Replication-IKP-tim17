@@ -36,12 +36,15 @@ static void ReadAcks(QueueProcContext* context)
         }
         else if (header.type == (uint8_t)MessageType::ERROR_MSG && header.bodyLength == ERROR_BODY_SIZE)
         {
+            // Copy could not store a message (or rejected a frame) and will not ACK it (contract 13.4).
+            // Treat the link as broken; otherwise the sender would wait forever for that ACK.
             ErrorBody error;
             if (DeserializeErrorBody(body, &error))
             {
-                printf("[OriginalQueueProc %s] Copy reported error %u\n",
+                printf("[OriginalQueueProc %s] Copy reported error %u; treating the connection as broken\n",
                     context->queueName, (unsigned int)error.errorCode);
             }
+            return;
         }
         else
         {
