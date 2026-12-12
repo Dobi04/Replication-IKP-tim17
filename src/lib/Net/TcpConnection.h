@@ -24,6 +24,13 @@ public:
     bool SendAll(const uint8_t* buffer, uint32_t length);
     /** @brief Receive exactly the requested bytes into caller-owned storage; false on error or close. */
     bool RecvAll(uint8_t* buffer, uint32_t length);
+    /**
+     * @brief Shut the connection down in both directions without releasing the socket handle.
+     * A recv/send blocked in another thread returns with an error, but the handle stays valid,
+     * so that thread never touches a closed (and possibly reused) handle. Call Close() later,
+     * once no other thread uses the connection. Returns false if not open or shutdown fails.
+     */
+    bool Shutdown();
     /** @brief Close and release the owned socket; no status is returned. */
     void Close();
 private:
