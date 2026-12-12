@@ -225,16 +225,18 @@ Ports are fixed (Section 6); hosts come from environment variables, so the same 
 
 A queue process always runs on the same machine as the master that started it, so `ClientLib` connects to the queue process on the same host as `OriginalMaster`, and `Original-QueueProc` connects to `Copy-QueueProc` on the same host as `CopyMaster` (the port comes from `PAIR_HELLO_REPLY`).
 
-### 13.4 Direct Connection Original-QueueProc -> Copy-QueueProc (Step 3)
+### 13.4 Direct Connection Original-QueueProc -> Copy-QueueProc (Steps 3 and 4)
 
 - `Original-QueueProc` sends `PAIR_HELLO` at startup. While `CopyMaster` or `Copy-QueueProc` cannot be reached, or `CopyMaster` answers `ERROR_MSG`, it repeats `PAIR_HELLO` every 500 ms until pairing succeeds. Devices are accepted meanwhile and their messages wait in the pending queue.
 - `Original-QueueProc` opens the connection right after `PAIR_HELLO_REPLY` and sends nothing before the first `DATA`; the connection belongs to the queue named in `PAIR_HELLO`.
-- `Original-QueueProc` sends `DATA` (24 B `DataBody`) and reads `ACK` (8 B `AckBody`) on the same connection. In Step 3 it sends one message at a time: the next `DATA` only after the `ACK` for the previous one (window 64 is Step 4).
+- `Original-QueueProc` sends `DATA` (24 B `DataBody`) and reads `ACK` (8 B `AckBody`) on the same connection. **Send window (Step 4):** it keeps up to `SEND_WINDOW_SIZE` (64) `DATA` frames sent without an `ACK`, sent in increasing `messageId` order. `ACK`s may arrive in any order (for example after a batch flush); each `ACK` removes only the message with its `messageId` and frees one window slot.
 - `Copy-QueueProc` answers each `DATA` with `ACK` carrying the same `messageId`, only after the durable write and `FlushFileBuffers` (Section 10).
 - If `Copy-QueueProc` cannot store a message (the append or `FlushFileBuffers` fails), it does not send `ACK` for it (Section 10). It sends `ERROR_MSG(ERR_UNKNOWN)` and closes the connection. A dedicated error code can be added later by agreement.
-- `Original-QueueProc` treats any `ERROR_MSG` on this connection, like a closed connection or an invalid frame, as a broken connection: it stops sending, and the unacknowledged messages stay in the pending queue. Reconnecting and resending them is Step 4.
-- An `ACK` for an unknown or already acknowledged `messageId` is ignored by `Original-QueueProc`.
-- `ClientLib.SendMessage(message, messageSize)` sends one `DEVICE_DATA` frame; `message` points to a `DataBody`, `messageSize` must be 24, and the device's `messageId` is ignored. There is no reply to the device for `DEVICE_DATA`; an invalid device frame gets `ERROR_MSG(ERR_BAD_FRAME)` and the connection is closed.
+- **Broken connection (Step 4):** `Original-QueueProc` treats the connection as broken when it is closed, a frame is invalid, `Copy-QueueProc` sends any `ERROR_MSG`, a send fails, or the oldest unacknowledged `DATA` gets no `ACK` within `ACK_TIMEOUT_MS` (5000 ms, a local setting of `Original-QueueProc`, not a protocol constant). It then closes the connection, waits 500 ms and pairs again with `PAIR_HELLO` (repeated every 500 ms, as at startup). It logs this once per broken connection, not per attempt.
+- **Resend (Step 4):** on the new connection `Original-QueueProc` first sends every unacknowledged message again, with its original `messageId` and in `messageId` order, then continues with newer messages within the window. After a restart of `Original-QueueProc`, the messages that its local log (Section 8) still shows as pending are sent the same way on the first connection.
+- `Copy-QueueProc` must therefore expect duplicates: a resent `messageId` that is already stored is not written again and is answered with `ACK` if the earlier record is durable (Section 10). `ACK_TIMEOUT_MS` must stay well above the time `Copy-QueueProc` needs to write and flush a batch.
+- An `ACK` for an unknown or already acknowledged `messageId` (for example a late `ACK` for a message that was already resent and acknowledged) is ignored by `Original-QueueProc`; a message is removed only once.
+- `ClientLib.SendMessage(message, messageSize)` sends one `DEVICE_DATA` frame; `message` points to a `DataBody`, `messageSize` must be 24, and the device's `messageId` is ignored. There is no reply to the device for `DEVICE_DATA`; an invalid device frame gets `ERROR_MSG(ERR_BAD_FRAME)` and the connection is closed. If `Original-QueueProc` cannot write the message durably to its local log (Step 4), the message is not accepted: the device gets `ERROR_MSG(ERR_UNKNOWN)` and the connection is closed.
 
 ## Approvals
 
