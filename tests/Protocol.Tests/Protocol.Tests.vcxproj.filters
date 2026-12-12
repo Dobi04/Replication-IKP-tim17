@@ -8,7 +8,11 @@
     <ClCompile Include="FrameTests.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="ByteOrderTests.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="TcpFrameTests.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="OriginalQueueProcTests.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="OriginalMasterTests.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="ProcessTestHelpers.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="ProcessTestHelpers.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="..\..\src\apps\OriginalQueueProc\PendingQueue.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\src\apps\OriginalMaster\QueueRegistry.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\src\apps\OriginalMaster\ProcessLauncher.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="main.cpp"><Filter>Source Files</Filter></ClCompile>
