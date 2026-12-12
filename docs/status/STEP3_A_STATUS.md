@@ -178,7 +178,7 @@ It follows contract Section 13.4, so it also describes what B's real Copy side m
 | Assumption | Note |
 |---|---|
 | BUSY option (a) | Unchanged from Step 2; `BUSY` itself is Step 5. |
-| Contract Section 13 | 13.1-13.3 came with PR #4, which B approved (the approvals table itself is not ticked yet); the `REPLICATION_COPY_HOST` row in 13.3 and Section 13.4 are new in this step and need B's review. |
+| Contract Section 13 | 13.1-13.3 came with PR #4, which B approved (in the approvals table A ticked every decision on 2026-12-12; the B column and the freeze date are still open); the `REPLICATION_COPY_HOST` row in 13.3 and Section 13.4 are new in this step and need B's review. |
 
 ## 8. Known Limitations
 
