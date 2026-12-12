@@ -221,8 +221,17 @@ Ports are fixed (Section 6); hosts come from environment variables, so the same 
 | Variable | Read by | Meaning | Default |
 |---|---|---|---|
 | `REPLICATION_ORIGINAL_HOST` | `ClientLib` | Host name or IPv4 address of `OriginalMaster` | `127.0.0.1` |
+| `REPLICATION_COPY_HOST` | `Original-QueueProc` | Host name or IPv4 address of `CopyMaster`, used for `PAIR_HELLO` | `127.0.0.1` |
 
-A queue process always runs on the same machine as the master that started it, so `ClientLib` connects to the queue process on the same host as `OriginalMaster`. The host of `CopyMaster` for `PAIR_HELLO` will be added here in Step 3 under the same pattern.
+A queue process always runs on the same machine as the master that started it, so `ClientLib` connects to the queue process on the same host as `OriginalMaster`, and `Original-QueueProc` connects to `Copy-QueueProc` on the same host as `CopyMaster` (the port comes from `PAIR_HELLO_REPLY`).
+
+### 13.4 Direct Connection Original-QueueProc -> Copy-QueueProc (Step 3)
+
+- `Original-QueueProc` opens the connection right after `PAIR_HELLO_REPLY` and sends nothing before the first `DATA`; the connection belongs to the queue named in `PAIR_HELLO`.
+- `Original-QueueProc` sends `DATA` (24 B `DataBody`) and reads `ACK` (8 B `AckBody`) on the same connection. In Step 3 it sends one message at a time: the next `DATA` only after the `ACK` for the previous one (window 64 is Step 4).
+- `Copy-QueueProc` answers each `DATA` with `ACK` carrying the same `messageId`, only after the durable write and `FlushFileBuffers` (Section 10).
+- An `ACK` for an unknown or already acknowledged `messageId` is ignored by `Original-QueueProc`.
+- `ClientLib.SendMessage(message, messageSize)` sends one `DEVICE_DATA` frame; `message` points to a `DataBody`, `messageSize` must be 24, and the device's `messageId` is ignored. There is no reply to the device for `DEVICE_DATA`; an invalid device frame gets `ERROR_MSG(ERR_BAD_FRAME)` and the connection is closed.
 
 ## Approvals
 
