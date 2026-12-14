@@ -1,7 +1,9 @@
-    #include "../TestFramework.h"
+#include "../TestFramework.h"
 
-    int main()
-    {
-        // TODO: Run the test suite.
-        return RunAllTests();
-    }
+#define ALLOCATION_COUNTER_IMPLEMENTATION
+#include "../AllocationCounter.h"
+
+int main()
+{
+    return RunAllTests();
+}

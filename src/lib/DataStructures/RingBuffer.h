@@ -2,25 +2,33 @@
 
 #include <stdint.h>
 
-/** @brief Fixed-capacity ring buffer for non-owning pointers. */
+/**
+ * @brief Fixed-capacity FIFO ring buffer of pointer values.
+ *
+ * Owns: its internal array, allocated once in the constructor and freed by the destructor.
+ * Does not own: the values. The caller frees whatever the stored pointers point to.
+ * Not thread-safe; the caller synchronizes access.
+ */
 class RingBuffer
 {
 public:
-    /** @brief Construct a ring buffer with the requested capacity. */
+    /** @brief Construct a ring buffer. If the allocation fails, the capacity is 0 and every Push fails. */
     RingBuffer(uint32_t capacity);
-    /** @brief Destroy the ring buffer. */
+    /** @brief Free the internal array. Stored values are not freed. */
     ~RingBuffer();
-    /** @brief Add a value; return false when full. */
+    RingBuffer(const RingBuffer&) = delete;
+    RingBuffer& operator=(const RingBuffer&) = delete;
+    /** @brief Add a value; returns false when the buffer is full. */
     bool Push(void* value);
-    /** @brief Remove and return the oldest value. */
+    /** @brief Remove and return the oldest value; nullptr when empty. */
     void* Pop();
-    /** @brief Peek at the oldest value. */
+    /** @brief Return the oldest value without removing it; nullptr when empty. */
     void* Peek() const;
     /** @brief Return the current number of values. */
     uint32_t Size() const;
     /** @brief Return true when the buffer is empty. */
     bool IsEmpty() const;
-    /** @brief Remove all values. */
+    /** @brief Remove all values. Stored values are not freed. */
     void Clear();
 private:
     void* implementation;
