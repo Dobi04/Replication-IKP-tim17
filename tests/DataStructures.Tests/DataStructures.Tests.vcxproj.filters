@@ -12,5 +12,6 @@
     <ClCompile Include="DynamicArrayTests.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="main.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="..\TestFramework.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\AllocationCounter.h"><Filter>Header Files</Filter></ClInclude>
   </ItemGroup>
 </Project>

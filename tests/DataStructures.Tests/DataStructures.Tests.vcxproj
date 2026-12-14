@@ -53,6 +53,7 @@
     <ClCompile Include="DynamicArrayTests.cpp" />
     <ClCompile Include="main.cpp" />
     <ClInclude Include="..\TestFramework.h" />
+    <ClInclude Include="..\AllocationCounter.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\lib\DataStructures\DataStructures.vcxproj">
