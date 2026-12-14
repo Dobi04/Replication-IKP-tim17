@@ -168,6 +168,16 @@ bool TcpConnection::RecvAll(uint8_t* buffer, uint32_t length)
     return true;
 }
 
+bool TcpConnection::Shutdown()
+{
+    if (!IsOpen())
+    {
+        return false;
+    }
+    // WSAENOTCONN: the peer already reset the connection; it is shut down either way.
+    return shutdown(socketHandle, SD_BOTH) != SOCKET_ERROR || WSAGetLastError() == WSAENOTCONN;
+}
+
 void TcpConnection::Close()
 {
     if (socketHandle != INVALID_SOCKET)

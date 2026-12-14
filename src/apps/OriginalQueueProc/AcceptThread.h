@@ -18,7 +18,7 @@ class AcceptThread
 {
 public:
     /**
-     * @brief Run the accept loop on the calling thread. Does not return in Step 3 (shutdown is Step 6).
+     * @brief Run the accept loop on the calling thread. Does not return before Step 6 (graceful shutdown).
      * @param listener Listening socket owned by the caller.
      * @param context Shared queue state; must outlive every device worker.
      */

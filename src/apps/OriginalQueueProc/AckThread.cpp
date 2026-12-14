@@ -5,16 +5,45 @@
 
 #include <stdio.h>
 
-/** @brief Read frames until the connection breaks; returns when the link must be treated as broken. */
+/** @brief Pause after a failed wait for a session (only if the event handle is broken). */
+#define SESSION_WAIT_RETRY_MS 100
+
+/** @brief Handle one ACK: ACKED record, removal, wake the sender; unknown IDs are ignored. */
+static void HandleAck(QueueProcContext* context, uint64_t messageId)
+{
+    // Only this thread removes messages, so the message cannot disappear between the two calls.
+    if (!context->pending.Contains(messageId))
+    {
+        printf("[OriginalQueueProc %s] ignoring ACK for unknown messageId %llu\n",
+            context->queueName, (unsigned long long)messageId);
+        return;
+    }
+
+    // ACKED without a flush (see LocalLog::AppendAcked). If it fails, the message is still removed:
+    // the Copy has stored it, and after a restart it is only sent once more and deduplicated.
+    if (!context->log.AppendAcked(messageId))
+    {
+        printf("[OriginalQueueProc %s] cannot write the ACKED record for messageId %llu\n",
+            context->queueName, (unsigned long long)messageId);
+    }
+    (void)context->pending.Remove(messageId);
+    (void)context->senderWake.Set();   // a window slot is free; the sender also polls
+}
+
+/** @brief Read frames until the session must end (closed, invalid frame or ERROR_MSG). */
 static void ReadAcks(QueueProcContext* context)
 {
     for (;;)
     {
         FrameHeader header;
-        uint8_t body[ACK_BODY_SIZE];   // the largest frame expected from Copy in Step 3
+        uint8_t body[ACK_BODY_SIZE];   // the largest frame expected from Copy in Step 4
         if (!context->copy.ReadFrame(&header, body, sizeof(body)))
         {
-            return;   // closed, broken or a frame that does not fit: the stream is out of sync
+            if (!context->copy.IsBroken())   // not ended by the sender itself
+            {
+                printf("[OriginalQueueProc %s] connection to Copy closed or invalid frame\n", context->queueName);
+            }
+            return;   // closed, shut down, or a frame that does not fit: the stream is out of sync
         }
 
         if (header.type == (uint8_t)MessageType::ACK && header.bodyLength == ACK_BODY_SIZE)
@@ -24,20 +53,12 @@ static void ReadAcks(QueueProcContext* context)
             {
                 return;
             }
-            if (context->pending.Remove(ack.messageId))
-            {
-                context->ackReceived.Set();
-            }
-            else
-            {
-                printf("[OriginalQueueProc %s] ignoring ACK for unknown messageId %llu\n",
-                    context->queueName, (unsigned long long)ack.messageId);
-            }
+            HandleAck(context, ack.messageId);
         }
         else if (header.type == (uint8_t)MessageType::ERROR_MSG && header.bodyLength == ERROR_BODY_SIZE)
         {
             // Copy could not store a message (or rejected a frame) and will not ACK it (contract 13.4).
-            // Treat the link as broken; otherwise the sender would wait forever for that ACK.
+            // End the session; the sender pairs again and resends every unacknowledged message.
             ErrorBody error;
             if (DeserializeErrorBody(body, &error))
             {
@@ -58,17 +79,19 @@ static void ReadAcks(QueueProcContext* context)
 DWORD WINAPI AckThread::ThreadMain(LPVOID parameter)
 {
     QueueProcContext* context = static_cast<QueueProcContext*>(parameter);
-    if (context->copy.WaitConnected(INFINITE))
-    {
-        ReadAcks(context);
-        context->copy.MarkBroken();
-        context->ackReceived.Set();   // wake the sender so it notices the broken link at once
-    }
-
-    // Step 3: no reconnect. The thread stays alive (idle) so the thread count stays N + 3.
     for (;;)
     {
-        Sleep(INFINITE);
+        if (!context->copy.WaitSessionStarted(INFINITE))
+        {
+            printf("[OriginalQueueProc %s] waiting for a Copy session failed: %lu\n",
+                context->queueName, GetLastError());
+            Sleep(SESSION_WAIT_RETRY_MS);
+            continue;
+        }
+        ReadAcks(context);
+        context->copy.MarkBroken();
+        (void)context->senderWake.Set();   // the sender notices the broken link at once
+        context->copy.ReaderStopped();     // from now on the sender may close the socket
     }
 }
 

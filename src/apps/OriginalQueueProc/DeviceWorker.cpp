@@ -49,12 +49,19 @@ void DeviceWorker::Run()
             return;
         }
 
-        // Assigns the messageId and copies the measurement; waits while the queue is full.
+        // Assigns the messageId, writes and flushes the DATA record, then queues the measurement;
+        // waits while the queue is full. With INFINITE it fails only if the LocalLog append fails.
         if (!context_->pending.Enqueue(measurement, INFINITE, NULL))
         {
-            printf("[OriginalQueueProc %s] failed to queue a measurement\n", context_->queueName);
+            printf("[OriginalQueueProc %s] cannot store a measurement durably; closing the device\n",
+                context_->queueName);
+            if (!SendError(&connection_, ERR_UNKNOWN))
+            {
+                printf("[OriginalQueueProc %s] failed to send ERROR_MSG to a device\n", context_->queueName);
+            }
             return;
         }
+        (void)context_->senderWake.Set();   // the sender also polls, so a failed Set only delays it
     }
 }
 
