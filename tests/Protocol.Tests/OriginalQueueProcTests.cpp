@@ -18,7 +18,8 @@
 
 // Step 3 tests: PendingQueue, and the real OriginalQueueProc.exe forwarding DEVICE_DATA -> DATA -> ACK.
 // Updated in Step 4 where the expected behavior changed on purpose (send window, LocalLog); the
-// Step 4 tests are in OriginalQueueProcReliabilityTests.cpp and LocalLogTests.cpp.
+// Step 4 tests are in OriginalQueueProcReliabilityTests.cpp and LocalLogTests.cpp. Since Step 5 every
+// device does the CONNECT handshake (ConnectDevice) and needs a synchronized queue, i.e. a FakeCopy.
 //
 // Member B's CopyMaster / Copy-QueueProc do not exist yet, so FakeCopy (FakeCopy.h) plays the Copy side.
 // It follows the contract, so it is also the specification B's real Copy side has to meet.
@@ -194,7 +195,7 @@ TEST(OriginalQueueProcForwardsHundredMessages)
     ASSERT_TRUE(StartQueueProc("step3-hundred", &queueProc, &port));
 
     TcpConnection device;
-    ASSERT_TRUE(device.Connect("127.0.0.1", port));
+    ASSERT_TRUE(ConnectDevice(&device, "step3-hundred", port));
     for (uint32_t i = 0; i < 100; ++i)
     {
         ASSERT_TRUE(SendDeviceData(&device, 7, i));
@@ -231,7 +232,7 @@ TEST(OriginalQueueProcSendsWithoutWaitingAndIgnoresUnknownAck)
     ASSERT_TRUE(StartQueueProc("step3-one-at-a-time", &queueProc, &port));
 
     TcpConnection device;
-    ASSERT_TRUE(device.Connect("127.0.0.1", port));
+    ASSERT_TRUE(ConnectDevice(&device, "step3-one-at-a-time", port));
     for (uint32_t i = 0; i < 5; ++i)
     {
         ASSERT_TRUE(SendDeviceData(&device, 3, i));
@@ -258,6 +259,7 @@ TEST(OriginalQueueProcSendsWithoutWaitingAndIgnoresUnknownAck)
 /** @brief One simulated device in a thread: connect and send MESSAGES_PER_DEVICE measurements. */
 struct DeviceRun
 {
+    const char* queueName;
     uint16_t port;
     uint32_t deviceNumber;
     bool ok;
@@ -267,7 +269,7 @@ static DWORD WINAPI DeviceThread(LPVOID parameter)
 {
     DeviceRun* run = static_cast<DeviceRun*>(parameter);
     TcpConnection device;
-    run->ok = device.Connect("127.0.0.1", run->port);
+    run->ok = ConnectDevice(&device, run->queueName, run->port);
     for (uint32_t i = 0; run->ok && i < MESSAGES_PER_DEVICE; ++i)
     {
         run->ok = SendDeviceData(&device, run->deviceNumber, i);
@@ -293,6 +295,7 @@ TEST(OriginalQueueProcManyDevicesNoLossNoDuplicates)
     Thread threads[DEVICE_THREADS];
     for (uint32_t i = 0; i < DEVICE_THREADS; ++i)
     {
+        runs[i].queueName = "step3-many-devices";
         runs[i].port = port;
         runs[i].deviceNumber = 100 + i;
         runs[i].ok = false;
@@ -334,18 +337,25 @@ TEST(OriginalQueueProcWaitsForCopyThenDelivers)
     uint16_t port = 0;
     ASSERT_TRUE(StartQueueProc("step3-late-copy", &queueProc, &port));
 
+    // Step 3 version: the device was accepted and its messages were queued while the Copy was down.
+    // Since Step 5 the queue is not synchronized without the Copy, so the device gets BUSY.
     TcpConnection device;
-    ASSERT_TRUE(device.Connect("127.0.0.1", port));   // devices are accepted while pairing is retried
+    ULONGLONG until = GetTickCount64() + 800;   // more than one pairing attempt fails meanwhile
+    while (GetTickCount64() < until)
+    {
+        ASSERT_EQ((int)TryConnectDevice(&device, "step3-late-copy", port), (int)DEVICE_BUSY);
+        Sleep(50);
+    }
+
+    ASSERT_TRUE(copy.Start());
+    ASSERT_TRUE(ConnectDevice(&device, "step3-late-copy", port));
     for (uint32_t i = 0; i < 5; ++i)
     {
         ASSERT_TRUE(SendDeviceData(&device, 4, i));
     }
-    Sleep(800);   // more than one pairing attempt fails meanwhile
-
-    ASSERT_TRUE(copy.Start());
     ASSERT_TRUE(copy.WaitForFrames(5, DELIVERY_TIMEOUT_MS));
     Sleep(100);
-    ASSERT_TRUE(ReceivedIdsAreOneToCount(&copy, 5));   // the queued messages were kept, not dropped
+    ASSERT_TRUE(ReceivedIdsAreOneToCount(&copy, 5));
     ASSERT_EQ(copy.PairCount(), 1u);
     return true;
 }
@@ -360,13 +370,15 @@ TEST(OriginalQueueProcRejectsInvalidDeviceFrames)
     TestDataDir data;   // first: removed last, after the queue process has ended
     ASSERT_TRUE(data.IsReady());
     SocketInit sockets;
+    FakeCopy copy;   // since Step 5 devices are served only after the integrity update
+    ASSERT_TRUE(copy.Start());
     QueueProcGuard queueProc;
     uint16_t port = 0;
     ASSERT_TRUE(StartQueueProc("step3-bad-frames", &queueProc, &port));
 
     // A DATA frame is for Copy only; a device must send DEVICE_DATA.
     TcpConnection device;
-    ASSERT_TRUE(device.Connect("127.0.0.1", port));
+    ASSERT_TRUE(ConnectDevice(&device, "step3-bad-frames", port));
     DataBody body = MakeMeasurement(1, 0);
     uint8_t bytes[DATA_BODY_SIZE];
     ASSERT_TRUE(SerializeDataBody(&body, bytes));
@@ -383,7 +395,7 @@ TEST(OriginalQueueProcRejectsInvalidDeviceFrames)
 
     // DEVICE_DATA with a body that is not 24 bytes.
     TcpConnection second;
-    ASSERT_TRUE(second.Connect("127.0.0.1", port));
+    ASSERT_TRUE(ConnectDevice(&second, "step3-bad-frames", port));
     ASSERT_TRUE(WriteFrame(&second, (uint8_t)MessageType::DEVICE_DATA, bytes, 8));
     ASSERT_TRUE(ReadFrame(&second, &reply, replyBody, sizeof(replyBody)));
     ASSERT_EQ(reply.type, (uint8_t)MessageType::ERROR_MSG);
@@ -399,6 +411,8 @@ TEST(OriginalQueueProcHasDevicesPlusThreeThreads)
     TestDataDir data;   // first: removed last, after the queue process has ended
     ASSERT_TRUE(data.IsReady());
     SocketInit sockets;
+    FakeCopy copy;   // since Step 5 devices are served only after the integrity update
+    ASSERT_TRUE(copy.Start());
     QueueProcGuard queueProc;
     uint16_t port = 0;
     ASSERT_TRUE(StartQueueProc("step3-threads", &queueProc, &port));
@@ -409,7 +423,7 @@ TEST(OriginalQueueProcHasDevicesPlusThreeThreads)
     TcpConnection devices[THREAD_TEST_DEVICES];
     for (uint32_t i = 0; i < THREAD_TEST_DEVICES; ++i)
     {
-        ASSERT_TRUE(devices[i].Connect("127.0.0.1", port));
+        ASSERT_TRUE(ConnectDevice(&devices[i], "step3-threads", port));
     }
     ASSERT_EQ(WaitForOwnThreadCount(queueProc.processId, THREAD_TEST_DEVICES + 3, 5000),
         (uint32_t)THREAD_TEST_DEVICES + 3);

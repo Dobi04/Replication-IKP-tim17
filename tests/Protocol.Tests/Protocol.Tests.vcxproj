@@ -53,6 +53,7 @@
     <ClCompile Include="OriginalQueueProcTests.cpp" />
     <ClCompile Include="LocalLogTests.cpp" />
     <ClCompile Include="OriginalQueueProcReliabilityTests.cpp" />
+    <ClCompile Include="IntegrityUpdateTests.cpp" />
     <ClCompile Include="OriginalMasterTests.cpp" />
     <ClCompile Include="ProcessTestHelpers.cpp" />
     <ClInclude Include="ProcessTestHelpers.h" />
@@ -62,6 +63,7 @@
     <ClInclude Include="FakeCopy.h" />
     <ClCompile Include="..\..\src\apps\OriginalQueueProc\PendingQueue.cpp" />
     <ClCompile Include="..\..\src\apps\OriginalQueueProc\LocalLog.cpp" />
+    <ClCompile Include="..\..\src\apps\OriginalQueueProc\IntegrityUpdate.cpp" />
     <ClCompile Include="..\..\src\apps\OriginalMaster\QueueRegistry.cpp" />
     <ClCompile Include="..\..\src\apps\OriginalMaster\ProcessLauncher.cpp" />
     <ClCompile Include="main.cpp" />

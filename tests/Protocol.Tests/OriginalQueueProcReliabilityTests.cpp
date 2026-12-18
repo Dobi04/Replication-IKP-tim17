@@ -247,7 +247,7 @@ TEST(OriginalQueueProcSendWindowIsSixtyFour)
     ASSERT_TRUE(StartQueueProc("step4-window", &queueProc, &port));
 
     TcpConnection device;
-    ASSERT_TRUE(device.Connect("127.0.0.1", port));
+    ASSERT_TRUE(ConnectDevice(&device, "step4-window", port));
     ASSERT_TRUE(SendMany(&device, 11, 0, 100));
 
     // Without any ACK exactly 64 DATA frames arrive (1..64), and no 65th.
@@ -297,7 +297,7 @@ TEST(OriginalQueueProcReconnectsWhenCopyCloses)
     ASSERT_TRUE(StartQueueProc("step4-copy-closes", &queueProc, &port));
 
     TcpConnection device;
-    ASSERT_TRUE(device.Connect("127.0.0.1", port));
+    ASSERT_TRUE(ConnectDevice(&device, "step4-copy-closes", port));
     ASSERT_TRUE(SendMany(&device, 12, 0, 200));
 
     ASSERT_TRUE(copy->WaitForUnique(200, DELIVERY_TIMEOUT_MS));
@@ -322,7 +322,7 @@ TEST(OriginalQueueProcReconnectsWhenCopyCloses)
     LogFileSummary summary;
     ASSERT_TRUE(ReadLogFile(logPath, &summary));
     ASSERT_EQ(summary.ackedRecords, 200u);
-    ASSERT_TRUE(DeviceCanStillSend(port));
+    ASSERT_TRUE(DeviceCanStillSend("step4-copy-closes", port));
     queueProc.Terminate();
     return true;
 }
@@ -342,7 +342,7 @@ TEST(OriginalQueueProcReconnectsAfterCopyError)
     ASSERT_TRUE(StartQueueProc("step4-copy-error", &queueProc, &port));
 
     TcpConnection device;
-    ASSERT_TRUE(device.Connect("127.0.0.1", port));
+    ASSERT_TRUE(ConnectDevice(&device, "step4-copy-error", port));
     ASSERT_TRUE(SendMany(&device, 13, 0, 100));
 
     ASSERT_TRUE(copy->WaitForUnique(100, DELIVERY_TIMEOUT_MS));
@@ -382,7 +382,7 @@ TEST(OriginalQueueProcReconnectsAfterAckTimeout)
     ASSERT_TRUE(StartQueueProc("step4-ack-timeout", &queueProc, &port));
 
     TcpConnection device;
-    ASSERT_TRUE(device.Connect("127.0.0.1", port));
+    ASSERT_TRUE(ConnectDevice(&device, "step4-ack-timeout", port));
     ASSERT_TRUE(SendMany(&device, 14, 0, 40));
 
     ASSERT_TRUE(copy->WaitForFrames(10, DELIVERY_TIMEOUT_MS));
@@ -421,7 +421,7 @@ TEST(OriginalQueueProcIgnoresDuplicateAndLateAcks)
     ASSERT_TRUE(StartQueueProc("step4-duplicate-acks", &queueProc, &port));
 
     TcpConnection device;
-    ASSERT_TRUE(device.Connect("127.0.0.1", port));
+    ASSERT_TRUE(ConnectDevice(&device, "step4-duplicate-acks", port));
     ASSERT_TRUE(SendMany(&device, 15, 0, 150));
 
     ASSERT_TRUE(copy->WaitForUnique(150, DELIVERY_TIMEOUT_MS));
@@ -461,7 +461,7 @@ TEST(OriginalQueueProcThreadCountStaysAfterReconnects)
     TcpConnection devices[RECONNECT_THREAD_DEVICES];
     for (uint32_t i = 0; i < RECONNECT_THREAD_DEVICES; ++i)
     {
-        ASSERT_TRUE(devices[i].Connect("127.0.0.1", port));
+        ASSERT_TRUE(ConnectDevice(&devices[i], "step4-threads", port));
     }
     const uint32_t expected = RECONNECT_THREAD_DEVICES + 3;
     ASSERT_EQ(WaitForOwnThreadCount(queueProc.processId, expected, 5000), expected);
@@ -516,7 +516,7 @@ TEST(OriginalQueueProcRestartResendsPendingWithOldIds)
     ASSERT_TRUE(StartQueueProc(queue, &first, &firstPort));
     {
         TcpConnection device;
-        ASSERT_TRUE(device.Connect("127.0.0.1", firstPort));
+        ASSERT_TRUE(ConnectDevice(&device, queue, firstPort));
         ASSERT_TRUE(SendMany(&device, 21, 0, 5));
         ASSERT_TRUE(WaitForLogRecords(logPath, 5, 5, DELIVERY_TIMEOUT_MS));
         copy->HoldAcks();
@@ -536,7 +536,7 @@ TEST(OriginalQueueProcRestartResendsPendingWithOldIds)
     ASSERT_TRUE(copy->ReleaseAcks(false));
 
     TcpConnection device;
-    ASSERT_TRUE(device.Connect("127.0.0.1", secondPort));
+    ASSERT_TRUE(ConnectDevice(&device, queue, secondPort));
     ASSERT_TRUE(SendMany(&device, 22, 0, 5));
     ASSERT_TRUE(copy->WaitForUnique(15, DELIVERY_TIMEOUT_MS));
     ASSERT_TRUE(WaitForLogRecords(logPath, 15, 15, DELIVERY_TIMEOUT_MS));
@@ -596,7 +596,7 @@ TEST(OriginalQueueProcRecoversLogWithCutLastRecord)
     // 2 and 3 are resent; the cut message 4 never existed, so the next new message gets ID 4.
     ASSERT_TRUE(copy->WaitForFrames(2, DELIVERY_TIMEOUT_MS));
     TcpConnection device;
-    ASSERT_TRUE(device.Connect("127.0.0.1", port));
+    ASSERT_TRUE(ConnectDevice(&device, queue, port));
     ASSERT_TRUE(SendMany(&device, 32, 0, 1));
     ASSERT_TRUE(copy->WaitForFrames(3, DELIVERY_TIMEOUT_MS));
     ASSERT_TRUE(WaitForLogRecords(logPath, 4, 4, DELIVERY_TIMEOUT_MS));
@@ -633,6 +633,7 @@ TEST(OriginalQueueProcRecoversLogWithCutLastRecord)
 /** @brief One device thread: connect and send sequences first..first+count-1. */
 struct M3Device
 {
+    const char* queueName;
     uint16_t port;
     uint32_t deviceNumber;
     uint32_t first;
@@ -644,12 +645,12 @@ static DWORD WINAPI M3DeviceThread(LPVOID parameter)
 {
     M3Device* run = static_cast<M3Device*>(parameter);
     TcpConnection device;
-    run->ok = device.Connect("127.0.0.1", run->port) && SendMany(&device, run->deviceNumber, run->first, run->count);
+    run->ok = ConnectDevice(&device, run->queueName, run->port) && SendMany(&device, run->deviceNumber, run->first, run->count);
     return 0;
 }
 
 /** @brief Run M3_DEVICES device threads against port, each sending count messages from first on. */
-static bool RunM3Devices(uint16_t port, uint32_t first, uint32_t count)
+static bool RunM3Devices(const char* queueName, uint16_t port, uint32_t first, uint32_t count)
 {
     M3Device runs[M3_DEVICES];
     Thread threads[M3_DEVICES];
@@ -657,6 +658,7 @@ static bool RunM3Devices(uint16_t port, uint32_t first, uint32_t count)
     bool ok = true;
     for (uint32_t i = 0; i < M3_DEVICES; ++i)
     {
+        runs[i].queueName = queueName;
         runs[i].port = port;
         runs[i].deviceNumber = M3_FIRST_DEVICE + i;
         runs[i].first = first;
@@ -700,7 +702,7 @@ TEST(OriginalQueueProcM3DisconnectAndRestartNoLossNoDuplicates)
     QueueProcGuard first;
     uint16_t firstPort = 0;
     ASSERT_TRUE(StartQueueProc(queue, &first, &firstPort));
-    ASSERT_TRUE(RunM3Devices(firstPort, 0, half));
+    ASSERT_TRUE(RunM3Devices(queue, firstPort, 0, half));
     // Wait until every message of phase 1 is durable and every ACK the Copy sent is processed.
     ASSERT_TRUE(WaitForLogRecords(logPath, total / 2, 0, M3_TIMEOUT_MS));
     ULONGLONG deadline = GetTickCount64() + DELIVERY_TIMEOUT_MS;
@@ -730,7 +732,7 @@ TEST(OriginalQueueProcM3DisconnectAndRestartNoLossNoDuplicates)
     ASSERT_TRUE(copy->ReleaseAcks(false));
 
     // Phase 2: every device sends its second half to the second process.
-    ASSERT_TRUE(RunM3Devices(secondPort, half, M3_MESSAGES_PER_DEVICE - half));
+    ASSERT_TRUE(RunM3Devices(queue, secondPort, half, M3_MESSAGES_PER_DEVICE - half));
     ASSERT_TRUE(copy->WaitForUnique(total, M3_TIMEOUT_MS));
     ASSERT_TRUE(WaitForLogRecords(logPath, total, total, M3_TIMEOUT_MS));
     Sleep(200);
