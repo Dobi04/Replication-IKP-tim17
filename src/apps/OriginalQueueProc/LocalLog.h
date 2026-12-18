@@ -49,6 +49,13 @@ public:
     static bool BuildPath(const char* queueName, wchar_t* path, uint32_t capacity);
 
     /**
+     * @brief Like BuildPath, for another file of the same queue: "<folder>\<queueName><extension>".
+     * @param extension File extension with its dot, e.g. L".integrity".
+     */
+    static bool BuildDataFilePath(const char* queueName, const wchar_t* extension, wchar_t* path,
+        uint32_t capacity);
+
+    /**
      * @brief Open (or create) the log file. Other processes may read it but not write it.
      * @return false if the log is already open or the file cannot be opened.
      */

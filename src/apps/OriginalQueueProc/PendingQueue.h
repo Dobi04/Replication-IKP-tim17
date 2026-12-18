@@ -63,6 +63,13 @@ public:
     bool Restore(const DataBody* bodies, uint32_t count, uint64_t nextMessageId);
 
     /**
+     * @brief Make the next Enqueue assign at least nextMessageId (after the integrity update).
+     * The next ID never goes down: a smaller value changes nothing.
+     * @return the messageId the next Enqueue assigns.
+     */
+    uint64_t RaiseNextMessageId(uint64_t nextMessageId);
+
+    /**
      * @brief Copy body into the queue as UNSENT and assign it the next messageId (the incoming ID is ignored).
      * Waits while the queue is full (backpressure). With a log attached, the DATA record is appended and
      * flushed before the message is queued.
