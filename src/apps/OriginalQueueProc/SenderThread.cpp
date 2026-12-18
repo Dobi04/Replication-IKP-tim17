@@ -22,6 +22,56 @@ static void PairWithCopy(QueueProcContext* context)
 }
 
 /**
+ * @brief Run the integrity update on a fresh session (contract section 7) and mark the queue synchronized.
+ * @return NULL when the queue is synchronized, otherwise why the session must end.
+ */
+static const char* RunIntegrityUpdate(QueueProcContext* context)
+{
+    // Begin first: the ACK thread must be able to route the first RESPONSE.
+    if (!context->integrity.Begin())
+    {
+        return "cannot start the integrity update";
+    }
+    if (!context->copy.SendGetMessages())
+    {
+        return "sending GET_MESSAGES failed";
+    }
+
+    IntegrityResult result;
+    while (!context->integrity.IsComplete(&result))
+    {
+        if (context->copy.IsBroken())
+        {
+            return "connection broke during the integrity update";
+        }
+        if (GetTickCount64() - context->integrity.LastActivityTick() >= RESPONSE_TIMEOUT_MS)
+        {
+            return "no RESPONSE during the integrity update";
+        }
+        (void)context->senderWake.Wait(SENDER_POLL_MS);
+    }
+
+    ULONGLONG completed = GetTickCount64();
+    while (!context->copy.IsBroken() && GetTickCount64() - completed < INTEGRITY_SETTLE_MS)
+    {
+        (void)context->senderWake.Wait(INTEGRITY_SETTLE_MS / 10);
+    }
+    if (context->copy.IsBroken())
+    {
+        return "connection broke right after the integrity update";
+    }
+
+    // nextId = max(maxIdCopy, maxIdLocal) + 1 (contract section 9): the queue already holds maxIdLocal + 1.
+    uint64_t nextMessageId = context->pending.RaiseNextMessageId(result.maxIdCopy + 1);
+    context->integrity.MarkSynchronized();   // only now devices get CONNECT_REPLY
+    printf("[OriginalQueueProc %s] integrity update done: %llu record(s) in %u packet(s), %u ms; "
+        "maxIdCopy %llu, next messageId %llu\n", context->queueName, (unsigned long long)result.records,
+        (unsigned int)result.packets, (unsigned int)result.durationMs, (unsigned long long)result.maxIdCopy,
+        (unsigned long long)nextMessageId);
+    return NULL;
+}
+
+/**
  * @brief Send messages within the window until the session must end.
  * @return why the session ended (for the log line).
  */
@@ -45,10 +95,23 @@ static const char* RunSession(QueueProcContext* context)
             }
         }
 
+        if (context->relay.TakeRequest() && !context->copy.SendGetMessages())
+        {
+            return "sending GET_MESSAGES failed";
+        }
+        ULONGLONG relayTick = 0;
+        bool relayActive = context->relay.IsActive(&relayTick);
+        if (relayActive && GetTickCount64() - relayTick >= RESPONSE_TIMEOUT_MS)
+        {
+            return "no RESPONSE to GET_MESSAGES";
+        }
+
+        // ACKs may be queued behind RESPONSE packets: the ACK timeout is not checked during a transfer
+        // and counts again from the end of the last one.
         uint64_t oldestId = 0;
         ULONGLONG sentTick = 0;
-        if (context->pending.OldestInFlight(&oldestId, &sentTick) &&
-            GetTickCount64() - sentTick >= ACK_TIMEOUT_MS)
+        if (!relayActive && context->pending.OldestInFlight(&oldestId, &sentTick) &&
+            GetTickCount64() - (sentTick > relayTick ? sentTick : relayTick) >= ACK_TIMEOUT_MS)
         {
             printf("[OriginalQueueProc %s] no ACK for messageId %llu within %u ms\n", context->queueName,
                 (unsigned long long)oldestId, (unsigned int)ACK_TIMEOUT_MS);
@@ -66,10 +129,21 @@ DWORD WINAPI SenderThread::ThreadMain(LPVOID parameter)
     for (;;)
     {
         PairWithCopy(context);
-        const char* reason = RunSession(context);
+        const char* reason = NULL;
+        if (!context->integrity.IsSynchronized())
+        {
+            reason = RunIntegrityUpdate(context);   // once per process start; no DATA before it is done
+        }
+        if (reason == NULL)
+        {
+            context->relay.LinkUp();
+            reason = RunSession(context);
+        }
 
         // Close without racing the ACK thread, then resend everything that has no ACK yet.
         context->copy.Disconnect();
+        context->relay.LinkDown();    // a device waiting for RESPONSE gets ERR_PEER_UNAVAILABLE
+        context->integrity.Abort();   // an unfinished update starts again from the beginning
         uint32_t resend = context->pending.ResetInFlight();
         printf("[OriginalQueueProc %s] connection to Copy lost (%s); %u message(s) pending, %u to resend; "
             "pairing again\n", context->queueName, reason, (unsigned int)context->pending.Size(),

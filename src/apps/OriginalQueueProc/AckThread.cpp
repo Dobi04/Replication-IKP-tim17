@@ -30,13 +30,32 @@ static void HandleAck(QueueProcContext* context, uint64_t messageId)
     (void)context->senderWake.Set();   // a window slot is free; the sender also polls
 }
 
+/**
+ * @brief Route one RESPONSE: to the integrity update at startup, otherwise to the requesting device.
+ * @return false if the packet is invalid or unexpected; the session must then end.
+ */
+static bool HandleResponse(QueueProcContext* context, const uint8_t* body, uint32_t length)
+{
+    if (context->integrity.IsRunning())
+    {
+        bool ok = context->integrity.ProcessPacket(body, length);
+        if (context->integrity.IsComplete(NULL))
+        {
+            (void)context->senderWake.Set();   // the sender finishes the synchronization; it also polls
+        }
+        return ok;
+    }
+    ResponseHeader header;
+    return ParseResponsePacket(body, length, &header) && context->relay.Deliver(body, length, header.isLast == 1);
+}
+
 /** @brief Read frames until the session must end (closed, invalid frame or ERROR_MSG). */
-static void ReadAcks(QueueProcContext* context)
+static void ReadFrames(QueueProcContext* context)
 {
     for (;;)
     {
         FrameHeader header;
-        uint8_t body[ACK_BODY_SIZE];   // the largest frame expected from Copy in Step 4
+        uint8_t body[RESPONSE_BODY_MAX];   // about 12 KB: the largest frame expected from Copy
         if (!context->copy.ReadFrame(&header, body, sizeof(body)))
         {
             if (!context->copy.IsBroken())   // not ended by the sender itself
@@ -54,6 +73,14 @@ static void ReadAcks(QueueProcContext* context)
                 return;
             }
             HandleAck(context, ack.messageId);
+        }
+        else if (header.type == (uint8_t)MessageType::RESPONSE)
+        {
+            if (!HandleResponse(context, body, header.bodyLength))
+            {
+                printf("[OriginalQueueProc %s] invalid or unexpected RESPONSE from Copy\n", context->queueName);
+                return;
+            }
         }
         else if (header.type == (uint8_t)MessageType::ERROR_MSG && header.bodyLength == ERROR_BODY_SIZE)
         {
@@ -88,7 +115,7 @@ DWORD WINAPI AckThread::ThreadMain(LPVOID parameter)
             Sleep(SESSION_WAIT_RETRY_MS);
             continue;
         }
-        ReadAcks(context);
+        ReadFrames(context);
         context->copy.MarkBroken();
         (void)context->senderWake.Set();   // the sender notices the broken link at once
         context->copy.ReaderStopped();     // from now on the sender may close the socket
