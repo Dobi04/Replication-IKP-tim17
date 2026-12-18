@@ -19,7 +19,8 @@
  * and keep a direct connection to that port on the same host. CopyMaster is only used for pairing.
  *
  * A session is one direct connection. Its life, with the two threads that use it:
- *   sender: Pair -> (sessionStarted) -> SendData... -> Disconnect: MarkBroken, Shutdown,
+ *   sender: Pair -> (sessionStarted) -> SendData / SendGetMessages... ->
+ *           Disconnect: MarkBroken, Shutdown,
  *           wait for readerStopped, Close
  *   ACK:    WaitSessionStarted -> ReadFrame... until it fails -> ReaderStopped
  * Only the sender writes and only the ACK thread reads (a send and a receive on one socket from two
@@ -46,6 +47,9 @@ public:
 
     /** @brief Send one DATA frame with a full DataBody. Sender thread only. @return false on a send error. */
     bool SendData(const DataBody& body);
+
+    /** @brief Send one GET_MESSAGES frame (empty body). Sender thread only. @return false on a send error. */
+    bool SendGetMessages();
 
     /**
      * @brief End the session: mark it broken, shut the socket down, wait until the ACK thread has
