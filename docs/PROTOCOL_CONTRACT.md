@@ -108,15 +108,20 @@ The `QueueProc` process listens on port `0`, so the operating system assigns an 
 
 ## 7. Integrity Update
 
-At startup, `Original-QueueProc` initiates `GET_MESSAGES`.
+**PROPOSAL (Step 5) — AWAITING APPROVAL BY B.**
 
-1. Copy returns stored `DATA` messages in batches of up to 500 records.
-2. Each `RESPONSE` contains `count` and the `isLast` marker.
-3. Only the final batch may have `isLast = 1`.
-4. An empty Copy responds with one batch containing `count = 0` and `isLast = 1`.
-5. Original processes batches in exactly the order received and does not assign a new device port until it has received and processed the final batch.
-6. How to signal that the queue is not ready during the integrity update is an open question in Section 12. A device that receives `BUSY` retries `CONNECT` after `BUSY_RETRY_DELAY_MS`.
-7. The proposed flow opens the device queue port only after the final batch and `messageId` update. This is inconsistent with sending `BUSY` through `Original-QueueProc` before the port is opened; A and B have not yet decided between these approaches.
+`Original-QueueProc` runs the integrity update once per process start, on its first connection to `Copy-QueueProc`.
+
+1. Order at startup: read `LocalLog` -> listen and report the port -> pair with `Copy-QueueProc` -> send `GET_MESSAGES` -> process the `RESPONSE` packets -> set the next `messageId` (Section 9) -> mark the queue synchronized -> only then send `DATA` (recovered pending messages first) and accept devices.
+2. Copy returns its stored messages in log order, in `RESPONSE` packets of up to 500 records. Each packet contains `count` and the `isLast` marker.
+3. Exactly one packet, the final one, has `isLast = 1`. No `RESPONSE` may follow it until the next `GET_MESSAGES`.
+4. An empty Copy responds with one packet containing `count = 0` and `isLast = 1`.
+5. Original processes the packets strictly in the order received. A packet is valid if `count` is at most 500, `isLast` is 0 or 1, and the body length is exactly `3 + 24 * count`. During the integrity update a `messageId` of 0 or 2^64 - 1 is also invalid, because no valid next ID would follow. An invalid packet breaks the connection (Section 13.4).
+6. Original writes the records, packet by packet, to a staging file `<data folder>/<queue>.integrity` next to its `LocalLog`, so its memory use does not depend on the number of stored messages. The file contains only the 24 B `DataBody` records exactly as received, without a header or CRC, and is overwritten at each start. It is not a source of truth: it is not flushed and is never read back for recovery.
+7. Original listens from startup, but until the queue is synchronized it answers every device handshake with `BUSY` (option (a), Section 13.5). The design's "the device port opens only after the update" therefore means that no device is accepted and no measurement is taken before the update has finished.
+8. If the connection breaks, an invalid packet arrives, or no packet arrives for `RESPONSE_TIMEOUT_MS` (5000 ms, a local setting of `Original-QueueProc`), the queue stays `BUSY`. Original pairs again every 500 ms and restarts the update from the beginning with a truncated staging file.
+9. After the packet with `isLast = 1` Original waits 100 ms before it marks the queue synchronized. If the connection breaks in that time, for example because of a second final packet, the update is restarted.
+10. A later reconnect does not repeat the update; unacknowledged messages are resent as described in Section 13.4.
 
 ## 8. Log Record Format
 
@@ -181,9 +186,7 @@ Transferring `queueName` between components must copy the name into the receivin
 2. `Protocol.h` defines `RESPONSE` as `count uint16` followed by `isLast uint8`; this contract adopts that order as a proposal pending approval.
 3. The port mechanism uses an anonymous pipe: the handle is passed to the process on the command line, and `QueueProc` writes the actual port as 2 bytes, big-endian. `Master` waits up to `QUEUE_PROC_READY_TIMEOUT_MS`. **PROPOSAL — AWAITING APPROVAL.**
 4. The log format in Section 8 is aligned with `LogFormat.h`; B must confirm that it is accepted in the contract.
-5. Where should `BUSY` be sent during the integrity update? The current proposal opens the device port only after the update completes, so `Original-QueueProc` cannot respond to a device before then. A and B have not yet decided:
-   - **(a)** `Original-QueueProc` listens from startup but responds to every device request with `BUSY` until the update completes. Advantage: `OriginalMaster` does not need to relay `BUSY` responses. Disadvantage: the process port becomes available before the queue is synchronized.
-   - **(b)** `OriginalMaster` withholds `CONNECT_REPLY` until the process reports that it is synchronized; while waiting, `OriginalMaster` sends `BUSY`. Advantage: devices do not receive a port before the queue is ready. Disadvantage: Master must track synchronization and respond to repeated requests while waiting.
+5. **Resolved by Member A with option (a), awaiting review by B:** `Original-QueueProc` listens from startup and answers every device handshake with `BUSY` until the integrity update has finished. `OriginalMaster` does not track synchronization and never sends `BUSY`. See Section 13.5 (handshake) and Section 7.
 6. CRC-32 (IEEE 802.3) from the log format will be implemented in `Common` in Step 1. Confirm that the planned implementation matches this format.
 7. `PortBody` for `CONNECT_REPLY` contains only the port and has no status field. The proposal is to report errors using `ERROR_MSG`; confirm that this behavior is desired. The concrete error codes proposed for `CONNECT` are in Section 13.2.
 
@@ -225,18 +228,49 @@ Ports are fixed (Section 6); hosts come from environment variables, so the same 
 
 A queue process always runs on the same machine as the master that started it, so `ClientLib` connects to the queue process on the same host as `OriginalMaster`, and `Original-QueueProc` connects to `Copy-QueueProc` on the same host as `CopyMaster` (the port comes from `PAIR_HELLO_REPLY`).
 
-### 13.4 Direct Connection Original-QueueProc -> Copy-QueueProc (Steps 3 and 4)
+### 13.4 Direct Connection Original-QueueProc -> Copy-QueueProc (Steps 3 to 5)
 
-- `Original-QueueProc` sends `PAIR_HELLO` at startup. While `CopyMaster` or `Copy-QueueProc` cannot be reached, or `CopyMaster` answers `ERROR_MSG`, it repeats `PAIR_HELLO` every 500 ms until pairing succeeds. Devices are accepted meanwhile and their messages wait in the pending queue.
-- `Original-QueueProc` opens the connection right after `PAIR_HELLO_REPLY` and sends nothing before the first `DATA`; the connection belongs to the queue named in `PAIR_HELLO`.
+- `Original-QueueProc` sends `PAIR_HELLO` at startup. While `CopyMaster` or `Copy-QueueProc` cannot be reached, or `CopyMaster` answers `ERROR_MSG`, it repeats `PAIR_HELLO` every 500 ms until pairing succeeds. Until the queue has been synchronized once, devices get `BUSY` meanwhile (Section 13.5). After that, devices are also accepted while the connection is down, and their messages wait in the pending queue.
+- `Original-QueueProc` opens the connection right after `PAIR_HELLO_REPLY`; the connection belongs to the queue named in `PAIR_HELLO`. On the first connection after a process start, the first frame is `GET_MESSAGES` (integrity update, Section 7) and `DATA` follows only after the final `RESPONSE`. On a later connection `DATA` may come first.
+- **`GET_MESSAGES` (Step 5):** it can arrive at any time, at startup and later when a device calls `GetMessages` (Section 13.5). `Copy-QueueProc` answers each one with all messages stored when it handles the request, in log order, in `RESPONSE` packets of at most 500 records, with `isLast = 1` in exactly one packet, the final one; an empty log gives one packet with `count = 0` and `isLast = 1`. It should read and send packet by packet, without collecting all messages in memory. `Original-QueueProc` has at most one `GET_MESSAGES` without a final `RESPONSE` on the connection.
+- **Mixing frames (Step 5):** `ACK` frames may be sent between `RESPONSE` frames, but each frame must be written as a whole, so writes on the connection need a lock if two threads send. `DATA` may arrive while the answer is being sent. During a transfer `Original-QueueProc` does not check `ACK_TIMEOUT_MS`; instead, the next `RESPONSE` must arrive within `RESPONSE_TIMEOUT_MS` (5000 ms). The ACK timeout counts again from the end of the transfer.
+- If a device reads slowly, `Original-QueueProc` may stop reading this connection for up to 2 s per packet, so a send in `Copy-QueueProc` can block that long.
 - `Original-QueueProc` sends `DATA` (24 B `DataBody`) and reads `ACK` (8 B `AckBody`) on the same connection. **Send window (Step 4):** it keeps up to `SEND_WINDOW_SIZE` (64) `DATA` frames sent without an `ACK`, sent in increasing `messageId` order. `ACK`s may arrive in any order (for example after a batch flush); each `ACK` removes only the message with its `messageId` and frees one window slot.
 - `Copy-QueueProc` answers each `DATA` with `ACK` carrying the same `messageId`, only after the durable write and `FlushFileBuffers` (Section 10).
 - If `Copy-QueueProc` cannot store a message (the append or `FlushFileBuffers` fails), it does not send `ACK` for it (Section 10). It sends `ERROR_MSG(ERR_UNKNOWN)` and closes the connection. A dedicated error code can be added later by agreement.
-- **Broken connection (Step 4):** `Original-QueueProc` treats the connection as broken when it is closed, a frame is invalid, `Copy-QueueProc` sends any `ERROR_MSG`, a send fails, or the oldest unacknowledged `DATA` gets no `ACK` within `ACK_TIMEOUT_MS` (5000 ms, a local setting of `Original-QueueProc`, not a protocol constant). It then closes the connection, waits 500 ms and pairs again with `PAIR_HELLO` (repeated every 500 ms, as at startup). It logs this once per broken connection, not per attempt.
-- **Resend (Step 4):** on the new connection `Original-QueueProc` first sends every unacknowledged message again, with its original `messageId` and in `messageId` order, then continues with newer messages within the window. After a restart of `Original-QueueProc`, the messages that its local log (Section 8) still shows as pending are sent the same way on the first connection.
+- **Broken connection (Step 4):** `Original-QueueProc` treats the connection as broken when it is closed, a frame is invalid, a `RESPONSE` is invalid or was not requested, no `RESPONSE` arrives in time, `Copy-QueueProc` sends any `ERROR_MSG`, a send fails, or the oldest unacknowledged `DATA` gets no `ACK` within `ACK_TIMEOUT_MS` (5000 ms, a local setting of `Original-QueueProc`, not a protocol constant). It then closes the connection, waits 500 ms and pairs again with `PAIR_HELLO` (repeated every 500 ms, as at startup). It logs this once per broken connection, not per attempt.
+- **Resend (Step 4):** on the new connection `Original-QueueProc` first sends every unacknowledged message again, with its original `messageId` and in `messageId` order, then continues with newer messages within the window. After a restart of `Original-QueueProc`, the messages that its local log (Section 8) still shows as pending are sent the same way on the first connection, after the integrity update.
 - `Copy-QueueProc` must therefore expect duplicates: a resent `messageId` that is already stored is not written again and is answered with `ACK` if the earlier record is durable (Section 10). `ACK_TIMEOUT_MS` must stay well above the time `Copy-QueueProc` needs to write and flush a batch.
 - An `ACK` for an unknown or already acknowledged `messageId` (for example a late `ACK` for a message that was already resent and acknowledged) is ignored by `Original-QueueProc`; a message is removed only once.
-- `ClientLib.SendMessage(message, messageSize)` sends one `DEVICE_DATA` frame; `message` points to a `DataBody`, `messageSize` must be 24, and the device's `messageId` is ignored. There is no reply to the device for `DEVICE_DATA`; an invalid device frame gets `ERROR_MSG(ERR_BAD_FRAME)` and the connection is closed. If `Original-QueueProc` cannot write the message durably to its local log (Step 4), the message is not accepted: the device gets `ERROR_MSG(ERR_UNKNOWN)` and the connection is closed.
+
+### 13.5 Device Connection ClientLib -> Original-QueueProc (Step 5)
+
+**PROPOSAL (Step 5) — AWAITING APPROVAL BY B.**
+
+This section adds three uses that the tables in Sections 2 and 3 do not list yet: `CONNECT` / `CONNECT_REPLY` between `ClientLib` and `Original-QueueProc`, `BUSY` sent by `Original-QueueProc`, and `GET_MESSAGES` / `RESPONSE` between `ClientLib` and `Original-QueueProc`.
+
+Handshake. After `OriginalMaster` has returned the port, the device opens a TCP connection to `Original-QueueProc` and sends `CONNECT` (`QueueNameBody`) on it as the first frame:
+
+| Situation | Reply | Connection |
+|---|---|---|
+| Right queue name, queue synchronized | `CONNECT_REPLY` with the process's own port, as a confirmation | Stays open |
+| Right queue name, integrity update not finished (also while the Copy cannot be reached) | `BUSY` (empty body) | Closed |
+| Wrong queue name, wrong body, or a first frame other than `CONNECT` | `ERROR_MSG(ERR_BAD_FRAME)` | Closed |
+
+- After `BUSY`, `ClientLib.Connect` waits `BUSY_RETRY_DELAY_MS` and repeats everything, starting with `OriginalMaster`. It gives up and returns `false` after `CONNECT_BUSY_TIMEOUT_MS` (10000 ms, a setting of `ClientLib`).
+- Once the queue is synchronized it stays so until the process ends: a broken connection to the Copy does not bring `BUSY` back.
+
+After the handshake the device may send two kinds of frames; any other frame gets `ERROR_MSG(ERR_BAD_FRAME)` and the connection is closed. A frame that cannot be read (for example a body larger than 128 B) closes the connection without a reply.
+
+**`DEVICE_DATA`.** `ClientLib.SendMessage(message, messageSize)` sends one `DEVICE_DATA` frame; `message` points to a `DataBody`, `messageSize` must be 24, and the device's `messageId` is ignored. There is no reply to the device. If `Original-QueueProc` cannot write the message durably to its local log (Step 4), the message is not accepted: the device gets `ERROR_MSG(ERR_UNKNOWN)` and the connection is closed.
+
+**`GET_MESSAGES`** (empty body, `ClientLib.GetMessages`). Master processes do not take part.
+
+- `Original-QueueProc` sends one `GET_MESSAGES` to `Copy-QueueProc` on the direct connection and relays each `RESPONSE` to the device as soon as it arrives, unchanged, up to the packet with `isLast = 1`. It does not collect packets.
+- Only one such transfer runs at a time; requests from other devices wait for their turn.
+- If `Copy-QueueProc` is not connected, or the connection breaks during the transfer, the device gets `ERROR_MSG(ERR_PEER_UNAVAILABLE)`, possibly after some `RESPONSE` packets. The device connection stays open and can be used again.
+- If the device does not take a packet within 2 s, it is dropped from the transfer and the remaining packets are discarded, so it cannot stop replication. If it reads on later, it gets `ERROR_MSG(ERR_UNKNOWN)` and the connection is closed.
+- `ClientLib.GetMessages` validates each packet (Section 7) and returns either all messages or `false` with the empty output (Section 11), never a part of them.
 
 ## Approvals
 
