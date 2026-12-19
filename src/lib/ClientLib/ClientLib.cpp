@@ -21,6 +21,7 @@
 #define HOST_NAME_CAPACITY 256
 
 // The reply buffer is sized for CONNECT_REPLY; ReadFrame must also fit an ERROR_MSG body in it.
+static_assert(MASTER_REPLY_TIMEOUT_MS > 2 * QUEUE_PROC_READY_TIMEOUT_MS, "the master may start two processes first");
 static_assert(ERROR_BODY_SIZE <= CONNECT_REPLY_BODY_SIZE, "reply buffer must fit ERROR_MSG");
 
 /** @brief Winsock reference held by the library; created on first Connect, released at exit. */
@@ -106,7 +107,8 @@ static ConnectStep ReadConnectReply(TcpConnection* connection, uint16_t* port)
 static ConnectStep RequestQueuePort(const char* host, const char* queueName, uint16_t* port)
 {
     TcpConnection master;
-    if (!master.Connect(host, ORIGINAL_MASTER_PORT) || !SendConnect(&master, queueName))
+    if (!master.SetTimeout(CLIENT_CONNECT_TIMEOUT_MS) || !master.Connect(host, ORIGINAL_MASTER_PORT) ||
+        !master.SetTimeout(MASTER_REPLY_TIMEOUT_MS) || !SendConnect(&master, queueName))
     {
         return CONNECT_STEP_FAILED;
     }
@@ -128,7 +130,8 @@ static ConnectStep ConnectOnce(TcpConnection* queue, const char* host, const cha
 
     step = CONNECT_STEP_FAILED;
     uint16_t confirmedPort = 0;
-    if (queue->Connect(host, port) && SendConnect(queue, queueName))
+    if (queue->SetTimeout(CLIENT_CONNECT_TIMEOUT_MS) && queue->Connect(host, port) &&
+        queue->SetTimeout(HANDSHAKE_REPLY_TIMEOUT_MS) && SendConnect(queue, queueName))
     {
         step = ReadConnectReply(queue, &confirmedPort);
         if (step == CONNECT_STEP_OK && confirmedPort != port)
@@ -136,6 +139,7 @@ static ConnectStep ConnectOnce(TcpConnection* queue, const char* host, const cha
             step = CONNECT_STEP_FAILED;   // not the process the master told us about
         }
     }
+    (void)queue->SetTimeout(INFINITE);   // removing the limit cannot fail; the device may now be idle
     if (step != CONNECT_STEP_OK)
     {
         queue->Close();
