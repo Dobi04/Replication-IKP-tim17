@@ -70,10 +70,11 @@ uint32_t JobProcessIds(HANDLE job, uint32_t* ids, uint32_t capacity)
  * @param masterProcessId Receives the master's process ID (may be NULL).
  * @return the job handle (close it with StopJob), or NULL on failure.
  */
-HANDLE StartMasterInJob(uint32_t* masterProcessId)
+HANDLE StartMasterInJob(uint32_t* masterProcessId, const char* executablePath)
 {
     char path[MAX_PATH];
-    if (!BuildSiblingPath("OriginalMaster.exe", path, MAX_PATH))
+    if (executablePath != NULL ? strcpy_s(path, MAX_PATH, executablePath) != 0
+                               : !BuildSiblingPath("OriginalMaster.exe", path, MAX_PATH))
     {
         return NULL;
     }
@@ -99,7 +100,7 @@ HANDLE StartMasterInJob(uint32_t* masterProcessId)
     // No CREATE_NO_WINDOW: that would make Windows start a hidden conhost.exe inside the job and
     // break the process counts. The master shares this console, so its log lines appear in the test output.
     bool ok = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, (DWORD)sizeof(limits)) &&
-              CreateProcessA(path, NULL, NULL, NULL, FALSE, CREATE_SUSPENDED,
+              CreateProcessA(path, NULL, NULL, NULL, FALSE, CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP,
                   NULL, NULL, &startup, &info);
     if (!ok)
     {

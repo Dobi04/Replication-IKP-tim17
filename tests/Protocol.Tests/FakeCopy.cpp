@@ -378,6 +378,26 @@ bool FakeCopy::WaitForSessions(uint32_t count, DWORD timeoutMs)
     return WaitFor(&FakeCopy::SessionCount, count, timeoutMs);
 }
 
+bool FakeCopy::WaitForSessionEnd(DWORD timeoutMs)
+{
+    ULONGLONG deadline = GetTickCount64() + timeoutMs;
+    for (;;)
+    {
+        {
+            ScopedLock<CriticalSection> guard(lock_);
+            if (peer_ == NULL)
+            {
+                return true;
+            }
+        }
+        if (GetTickCount64() >= deadline)
+        {
+            return false;
+        }
+        Sleep(10);
+    }
+}
+
 uint32_t FakeCopy::FrameCount()
 {
     ScopedLock<CriticalSection> guard(lock_);

@@ -12,6 +12,8 @@
 #include "../../src/apps/OriginalMaster/QueueRegistry.h"
 #include "FakeCopy.h"
 #include "ProcessTestHelpers.h"
+#include "QueueProcTestHelpers.h"
+#include "TestChild.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -20,6 +22,34 @@
 
 // Step 2 tests: queue names, QueueRegistry, ready pipe, ProcessLauncher and the real OriginalMaster.exe.
 // The end-to-end tests start OriginalMaster.exe and need ports 5000 and 6000 (FakeCopy): do not run another master meanwhile.
+
+/**
+ * @brief A LaunchedProcess for registry tests: real handles, but events instead of a process. The "process"
+ * counts as running until its event is set. The registry owns both handles after Register.
+ */
+static LaunchedProcess FakeProcess(uint16_t port, uint32_t processId)
+{
+    LaunchedProcess fake;
+    fake.processId = processId;
+    fake.port = port;
+    fake.process = CreateEventW(NULL, TRUE, FALSE, NULL);
+    fake.stopEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    return fake;
+}
+
+/** @brief Close the handles of a process the registry did not take. */
+static void CloseFake(const LaunchedProcess& fake)
+{
+    CloseHandle(fake.process);
+    CloseHandle(fake.stopEvent);
+}
+
+/** @brief Number of handles this process has open. */
+static DWORD OwnHandleCount()
+{
+    DWORD count = 0;
+    return GetProcessHandleCount(GetCurrentProcess(), &count) ? count : 0;
+}
 
 TEST(QueueNameValidation)
 {
@@ -65,9 +95,11 @@ TEST(QueueNameRejectsReservedDeviceNames)
     }
 
     QueueRegistry registry;   // the registry relies on the same rule
-    ASSERT_TRUE(!registry.Register("nul", 50001, 1));
-    ASSERT_TRUE(!registry.Register("Red1", 50001, 1));
+    LaunchedProcess process = FakeProcess(50001, 1);
+    ASSERT_TRUE(!registry.Register("nul", process));
+    ASSERT_TRUE(!registry.Register("Red1", process));
     ASSERT_EQ(registry.Size(), 0u);
+    CloseFake(process);
     return true;
 }
 
@@ -76,24 +108,33 @@ TEST(QueueRegistryRegisterFindUpdate)
     QueueRegistry registry;
     ASSERT_EQ(registry.Size(), 0u);
     ASSERT_TRUE(registry.Find("red1") == NULL);
+    ASSERT_TRUE(registry.At(0) == NULL);
 
-    ASSERT_TRUE(registry.Register("red1", 50001, 100));
-    ASSERT_TRUE(registry.Register("red2", 50002, 200));
+    ASSERT_TRUE(registry.Register("red1", FakeProcess(50001, 100)));
+    ASSERT_TRUE(registry.Register("red2", FakeProcess(50002, 200)));
     ASSERT_EQ(registry.Size(), 2u);
 
     const QueueRegistryEntry* entry = registry.Find("red1");
     ASSERT_TRUE(entry != NULL);
-    ASSERT_EQ(entry->port, 50001);
-    ASSERT_EQ(entry->processId, 100u);
+    ASSERT_EQ(entry->process.port, 50001);
+    ASSERT_EQ(entry->process.processId, 100u);
     ASSERT_EQ(strcmp(entry->name, "red1"), 0);
+    ASSERT_TRUE(registry.At(0) == entry);
 
-    // Re-registering a name updates the entry instead of adding a second one.
-    ASSERT_TRUE(registry.Register("red1", 50003, 300));
+    // Liveness follows the handle, not the process ID.
+    ASSERT_TRUE(QueueRegistry::IsAlive(entry));
+    ASSERT_TRUE(SetEvent(entry->process.process) != FALSE);
+    ASSERT_TRUE(!QueueRegistry::IsAlive(entry));
+    ASSERT_TRUE(!QueueRegistry::IsAlive(NULL));
+
+    // Re-registering a name replaces the process instead of adding a second entry.
+    ASSERT_TRUE(registry.Register("red1", FakeProcess(50003, 300)));
     ASSERT_EQ(registry.Size(), 2u);
     entry = registry.Find("red1");
     ASSERT_TRUE(entry != NULL);
-    ASSERT_EQ(entry->port, 50003);
-    ASSERT_EQ(entry->processId, 300u);
+    ASSERT_EQ(entry->process.port, 50003);
+    ASSERT_EQ(entry->process.processId, 300u);
+    ASSERT_TRUE(QueueRegistry::IsAlive(entry));
 
     registry.Clear();
     ASSERT_EQ(registry.Size(), 0u);
@@ -104,10 +145,16 @@ TEST(QueueRegistryRegisterFindUpdate)
 TEST(QueueRegistryRejectsInvalidInputAndOverflow)
 {
     QueueRegistry registry;
-    ASSERT_TRUE(!registry.Register(NULL, 50001, 1));
-    ASSERT_TRUE(!registry.Register("", 50001, 1));
-    ASSERT_TRUE(!registry.Register("bad name", 50001, 1));
-    ASSERT_TRUE(!registry.Register("red1", 0, 1));
+    LaunchedProcess process = FakeProcess(50001, 1);
+    ASSERT_TRUE(!registry.Register(NULL, process));
+    ASSERT_TRUE(!registry.Register("", process));
+    ASSERT_TRUE(!registry.Register("bad name", process));
+    LaunchedProcess incomplete = process;
+    incomplete.port = 0;
+    ASSERT_TRUE(!registry.Register("red1", incomplete));
+    incomplete = process;
+    incomplete.process = NULL;
+    ASSERT_TRUE(!registry.Register("red1", incomplete));
     ASSERT_TRUE(registry.Find(NULL) == NULL);
     ASSERT_EQ(registry.Size(), 0u);
 
@@ -115,15 +162,42 @@ TEST(QueueRegistryRejectsInvalidInputAndOverflow)
     for (uint32_t i = 0; i < MAX_REGISTERED_QUEUES; ++i)
     {
         snprintf(name, sizeof(name), "q%u", (unsigned int)i);
-        ASSERT_TRUE(registry.Register(name, (uint16_t)(40000 + i), i + 1));
+        ASSERT_TRUE(registry.Register(name, FakeProcess((uint16_t)(40000 + i), i + 1)));
     }
     ASSERT_EQ(registry.Size(), (uint32_t)MAX_REGISTERED_QUEUES);
-    ASSERT_TRUE(!registry.Register("one-too-many", 50001, 999));
+    ASSERT_TRUE(!registry.Register("one-too-many", process));
     ASSERT_TRUE(registry.Find("one-too-many") == NULL);
-    ASSERT_TRUE(registry.Register("q0", 50002, 1000));   // updating an existing entry still works when full
+    ASSERT_TRUE(registry.Register("q0", FakeProcess(50002, 1000)));   // replacing still works when full
     ASSERT_TRUE(registry.Find("q0") != NULL);
-    ASSERT_EQ(registry.Find("q0")->port, 50002);
+    ASSERT_EQ(registry.Find("q0")->process.port, 50002);
     ASSERT_EQ(registry.Size(), (uint32_t)MAX_REGISTERED_QUEUES);
+    CloseFake(process);
+    return true;
+}
+
+TEST(QueueRegistryOwnsTheProcessHandles)
+{
+    DWORD before = OwnHandleCount();
+    ASSERT_TRUE(before > 0);
+    {
+        QueueRegistry registry;
+        ASSERT_TRUE(registry.Register("red1", FakeProcess(50001, 1)));
+        ASSERT_EQ(OwnHandleCount(), before + 2);
+
+        ASSERT_TRUE(registry.Register("red1", FakeProcess(50002, 2)));   // replacing closes the old pair
+        ASSERT_EQ(OwnHandleCount(), before + 2);
+
+        LaunchedProcess refused = FakeProcess(50003, 3);                 // a failed Register takes nothing
+        ASSERT_TRUE(!registry.Register("Bad", refused));
+        ASSERT_EQ(OwnHandleCount(), before + 4);
+        CloseFake(refused);
+
+        ASSERT_TRUE(registry.Register("red2", FakeProcess(50004, 4)));
+        registry.Clear();
+        ASSERT_EQ(OwnHandleCount(), before);
+        ASSERT_TRUE(registry.Register("red3", FakeProcess(50005, 5)));
+    }   // the destructor closes the last pair
+    ASSERT_EQ(OwnHandleCount(), before);
     return true;
 }
 
@@ -182,6 +256,50 @@ TEST(QueueProcArgsParsing)
     return true;
 }
 
+TEST(QueueProcArgsOptionalStopHandles)
+{
+    char queueName[QUEUE_NAME_MAX];
+    HANDLE pipe = NULL;
+    HANDLE stop = (HANDLE)(uintptr_t)1;
+    HANDLE parent = (HANDLE)(uintptr_t)1;
+
+    char exe[] = "OriginalQueueProc.exe";
+    char queueOption[] = QUEUE_PROC_ARG_QUEUE;
+    char pipeOption[] = QUEUE_PROC_ARG_READY_PIPE;
+    char stopOption[] = QUEUE_PROC_ARG_STOP_EVENT;
+    char parentOption[] = QUEUE_PROC_ARG_PARENT_PROCESS;
+    char red1[] = "red1";
+    char pipeText[] = "1234";
+    char stopText[] = "88";
+    char parentText[] = "92";
+    char badText[] = "8x";
+
+    // Both options present, in any order.
+    char* all[] = { exe, parentOption, parentText, queueOption, red1, stopOption, stopText, pipeOption, pipeText };
+    ASSERT_TRUE(ParseQueueProcArgs(9, all, queueName, sizeof(queueName), &pipe, &stop, &parent));
+    ASSERT_TRUE(pipe == (HANDLE)(uintptr_t)1234);
+    ASSERT_TRUE(stop == (HANDLE)(uintptr_t)88);
+    ASSERT_TRUE(parent == (HANDLE)(uintptr_t)92);
+
+    // The form without them is still valid, for a caller that asks for them and for one that does not.
+    char* shortForm[] = { exe, queueOption, red1, pipeOption, pipeText };
+    ASSERT_TRUE(ParseQueueProcArgs(5, shortForm, queueName, sizeof(queueName), &pipe, &stop, &parent));
+    ASSERT_TRUE(stop == NULL);
+    ASSERT_TRUE(parent == NULL);
+    ASSERT_TRUE(ParseQueueProcArgs(5, shortForm, queueName, sizeof(queueName), &pipe));
+
+    // A caller that cannot take the handles refuses them instead of losing them.
+    stop = (HANDLE)(uintptr_t)7;
+    ASSERT_TRUE(!ParseQueueProcArgs(9, all, queueName, sizeof(queueName), &pipe));
+    ASSERT_TRUE(!ParseQueueProcArgs(9, all, queueName, sizeof(queueName), &pipe, &stop, NULL));
+    char* badStop[] = { exe, queueOption, red1, pipeOption, pipeText, stopOption, badText };
+    ASSERT_TRUE(!ParseQueueProcArgs(7, badStop, queueName, sizeof(queueName), &pipe, &stop, &parent));
+    char* twice[] = { exe, stopOption, stopText, queueOption, red1, stopOption, stopText, pipeOption, pipeText };
+    ASSERT_TRUE(!ParseQueueProcArgs(9, twice, queueName, sizeof(queueName), &pipe, &stop, &parent));
+    ASSERT_TRUE(stop == (HANDLE)(uintptr_t)7);   // outputs unchanged on failure
+    return true;
+}
+
 TEST(ReadyPortTravelsThroughPipe)
 {
     HANDLE readEnd = NULL;
@@ -219,17 +337,29 @@ TEST(ProcessLauncherStartsQueueProcAndGetsPort)
     ASSERT_TRUE(BuildSiblingPath("OriginalQueueProc.exe", path, MAX_PATH));
 
     ProcessLauncher launcher;
-    uint32_t processId = 0;
-    uint16_t port = 0;
-    ASSERT_TRUE(launcher.Launch(path, "launcher-test", QUEUE_PROC_READY_TIMEOUT_MS, &processId, &port));
-    ASSERT_TRUE(processId != 0);
-    ASSERT_TRUE(port != 0);
+    LaunchedProcess launched = {};
+    ASSERT_TRUE(launcher.Launch(path, "launcher-test", QUEUE_PROC_READY_TIMEOUT_MS, NULL, &launched));
+    ScopedHandle process(launched.process);
+    ScopedHandle stopEvent(launched.stopEvent);
+    ASSERT_TRUE(launched.processId != 0);
+    ASSERT_TRUE(launched.port != 0);
+    ASSERT_EQ(GetProcessId(launched.process), (DWORD)launched.processId);
 
     // The port is reported only after the process listens, so a connect must succeed right away.
     TcpConnection connection;
-    bool connected = connection.Connect("127.0.0.1", port);
-    TerminateById(processId);   // before the asserts, so a failure does not leave the process running
+    bool connected = connection.Connect("127.0.0.1", launched.port);
+
+    // The stop event reaches the child, which then exits by itself.
+    bool signaled = SetEvent(launched.stopEvent) != FALSE;
+    DWORD waited = WaitForSingleObject(launched.process, 5000);
+    DWORD exitCode = 99;
+    BOOL haveCode = GetExitCodeProcess(launched.process, &exitCode);
+    TerminateById(launched.processId);   // before the asserts, so a failure does not leave the process running
     ASSERT_TRUE(connected);
+    ASSERT_TRUE(signaled);
+    ASSERT_EQ(waited, (DWORD)WAIT_OBJECT_0);
+    ASSERT_TRUE(haveCode != FALSE);
+    ASSERT_EQ(exitCode, 0u);
     return true;
 }
 
@@ -239,55 +369,17 @@ TEST(ProcessLauncherRejectsBadInput)
     ASSERT_TRUE(BuildSiblingPath("OriginalQueueProc.exe", path, MAX_PATH));
 
     ProcessLauncher launcher;
-    uint32_t processId = 0;
-    uint16_t port = 0;
-    ASSERT_TRUE(!launcher.Launch("C:\\does-not-exist\\OriginalQueueProc.exe", "red1", 1000, &processId, &port));
-    ASSERT_TRUE(!launcher.Launch(path, "bad name", 1000, &processId, &port));
-    ASSERT_TRUE(!launcher.Launch(NULL, "red1", 1000, &processId, &port));
-    ASSERT_TRUE(!launcher.Launch(path, NULL, 1000, &processId, &port));
-    ASSERT_TRUE(!launcher.Launch(path, "red1", 1000, NULL, &port));
-    ASSERT_TRUE(!launcher.Launch(path, "red1", 1000, &processId, NULL));
-    ASSERT_EQ(processId, 0u);   // outputs are written only on success
-    ASSERT_EQ(port, 0);
-    return true;
-}
-
-/** @brief Send one request frame with a QueueNameBody to OriginalMaster and read the reply frame. */
-static bool RequestFromMaster(uint8_t type, const char* queueName, FrameHeader* reply,
-    uint8_t* replyBody, uint32_t capacity)
-{
-    TcpConnection master;
-    if (!master.Connect("127.0.0.1", ORIGINAL_MASTER_PORT))
-    {
-        return false;
-    }
-
-    QueueNameBody body;
-    memset(&body, 0, sizeof(body));
-    if (strcpy_s(body.queueName, sizeof(body.queueName), queueName) != 0)
-    {
-        return false;
-    }
-    uint8_t bytes[CONNECT_BODY_SIZE];
-    return SerializeQueueNameBody(&body, bytes) &&
-           WriteFrame(&master, type, bytes, sizeof(bytes)) &&
-           ReadFrame(&master, reply, replyBody, capacity);
-}
-
-/** @brief Send CONNECT and return the port from CONNECT_REPLY. */
-static bool RequestPort(const char* queueName, uint16_t* port)
-{
-    FrameHeader reply;
-    uint8_t body[CONNECT_REPLY_BODY_SIZE];
-    PortBody portBody;
-    if (!RequestFromMaster((uint8_t)MessageType::CONNECT, queueName, &reply, body, sizeof(body)) ||
-        reply.type != (uint8_t)MessageType::CONNECT_REPLY ||
-        reply.bodyLength != CONNECT_REPLY_BODY_SIZE ||
-        !DeserializePortBody(body, &portBody))
-    {
-        return false;
-    }
-    *port = portBody.port;
+    LaunchedProcess launched = {};
+    DWORD handles = OwnHandleCount();
+    ASSERT_TRUE(!launcher.Launch("C:\\does-not-exist\\OriginalQueueProc.exe", "red1", 1000, NULL, &launched));
+    ASSERT_TRUE(!launcher.Launch(path, "bad name", 1000, NULL, &launched));
+    ASSERT_TRUE(!launcher.Launch(NULL, "red1", 1000, NULL, &launched));
+    ASSERT_TRUE(!launcher.Launch(path, NULL, 1000, NULL, &launched));
+    ASSERT_TRUE(!launcher.Launch(path, "red1", 1000, NULL, NULL));
+    ASSERT_EQ(launched.processId, 0u);   // outputs are written only on success
+    ASSERT_EQ(launched.port, 0);
+    ASSERT_TRUE(launched.process == NULL && launched.stopEvent == NULL);
+    ASSERT_EQ(OwnHandleCount(), handles);   // failed launches close everything
     return true;
 }
 
@@ -436,19 +528,51 @@ TEST(OriginalMasterRelaunchesDeadQueueProc)
     return true;
 }
 
-// Kept last: the child below may briefly hold port 5000, which would disturb the end-to-end tests.
 TEST(ProcessLauncherFailsWhenChildNeverReports)
 {
-    // OriginalMaster ignores the ready-pipe arguments and never reports a port:
-    // Launch must give up (timeout or broken pipe) and terminate the child.
+    // The child is this test executable in TEST_CHILD_NEVER_READY mode (TestChild.h): it keeps its end of the
+    // pipe open and stays alive, so only the timeout can end the launch, not a broken pipe.
     char path[MAX_PATH];
-    ASSERT_TRUE(BuildSiblingPath("OriginalMaster.exe", path, MAX_PATH));
+    ASSERT_TRUE(BuildSiblingPath("Protocol.Tests.exe", path, MAX_PATH));
 
     ProcessLauncher launcher;
-    uint32_t processId = 0;
-    uint16_t port = 0;
-    ASSERT_TRUE(!launcher.Launch(path, "never-ready", 1000, &processId, &port));
-    ASSERT_EQ(processId, 0u);
-    ASSERT_EQ(port, 0);
+    LaunchedProcess launched = {};
+    DWORD handles = OwnHandleCount();
+    ULONGLONG start = GetTickCount64();
+    ASSERT_TRUE(!launcher.Launch(path, TEST_CHILD_NEVER_READY, 1000, NULL, &launched));
+    ULONGLONG elapsed = GetTickCount64() - start;
+    printf("  Launch gave up after %llu ms\n", (unsigned long long)elapsed);
+    ASSERT_TRUE(elapsed >= 950);    // a broken pipe would end it at once
+    ASSERT_TRUE(elapsed < 3000);
+    ASSERT_EQ(launched.processId, 0u);
+    ASSERT_TRUE(launched.process == NULL);
+    ASSERT_EQ(OwnHandleCount(), handles);
+    return true;
+}
+
+/** @brief Thread entry: set the event after 300 ms. */
+static DWORD WINAPI SetEventLater(LPVOID parameter)
+{
+    Sleep(300);
+    return static_cast<Event*>(parameter)->Set() ? 0 : 1;
+}
+
+TEST(ProcessLauncherCancelEndsTheWait)
+{
+    char path[MAX_PATH];
+    ASSERT_TRUE(BuildSiblingPath("Protocol.Tests.exe", path, MAX_PATH));
+    Event cancel(true, false);
+    Thread thread;
+    ASSERT_TRUE(thread.Start(SetEventLater, &cancel));
+
+    ProcessLauncher launcher;
+    LaunchedProcess launched = {};
+    ULONGLONG start = GetTickCount64();
+    bool ok = launcher.Launch(path, TEST_CHILD_NEVER_READY, 20000, cancel.Handle(), &launched);
+    ULONGLONG elapsed = GetTickCount64() - start;
+    ASSERT_EQ(thread.Join(), 0u);
+    printf("  Launch was cancelled after %llu ms\n", (unsigned long long)elapsed);
+    ASSERT_TRUE(!ok);
+    ASSERT_TRUE(elapsed < 300 + LAUNCH_ABORT_WAIT_MS + 1000);   // this child ignores the stop event
     return true;
 }

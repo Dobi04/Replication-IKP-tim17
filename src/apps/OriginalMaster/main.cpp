@@ -11,11 +11,26 @@
 #include "Net/TcpConnection.h"
 #include "Net/TcpListener.h"
 
+#include <crtdbg.h>
 #include <stdio.h>
 #include <string.h>
 
 /** @brief File name of the queue process; it is expected in the same folder as OriginalMaster.exe. */
 #define QUEUE_PROC_EXECUTABLE "OriginalQueueProc.exe"
+
+/** @brief Time for a client to send its whole CONNECT, and again for taking the reply. */
+#define CLIENT_REQUEST_TIMEOUT_MS 5000
+/** @brief Pause after a failed accept, so a persistent error does not make the loop spin. */
+#define ACCEPT_RETRY_DELAY_MS 100
+/**
+ * @brief All queue processes together must have exited this long after the stop signal. They need at most
+ * about 3 s (Original-QueueProc's drain); the whole shutdown must stay below 5 s.
+ */
+#define QUEUE_PROC_STOP_TIMEOUT_MS 4000
+/** @brief Wait for a terminated process to be really gone. */
+#define TERMINATE_WAIT_MS 500
+/** @brief Exit code of the Debug build if the CRT heap still holds allocations at the end. */
+#define EXIT_CODE_LEAK 3
 
 /** @brief State shared by all client threads. The lock guards registry lookups and launches. */
 struct MasterState
@@ -23,14 +38,8 @@ struct MasterState
     QueueRegistry registry;
     ProcessLauncher launcher;
     CriticalSection lock;
+    HANDLE stopEvent;   // manual reset, set by the console handler; not owned
     char queueProcPath[MAX_PATH];
-};
-
-/** @brief One accepted client; created by the accept loop, deleted by its own thread. */
-struct ClientContext
-{
-    MasterState* master;
-    TcpConnection connection;
 };
 
 /**
@@ -53,30 +62,20 @@ static bool BuildQueueProcPath(char* path, DWORD capacity)
     return strcat_s(path, capacity, QUEUE_PROC_EXECUTABLE) == 0;
 }
 
-/** @brief Return true if a process with this ID is still running; false if it exited or cannot be opened. */
-static bool IsProcessAlive(uint32_t processId)
+/** @brief Return true once the master is shutting down. */
+static bool IsStopping(const MasterState* master)
 {
-    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, processId);
-    if (process == NULL)
-    {
-        return false;
-    }
-    bool alive = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;   // a process handle is signaled once it exits
-    CloseHandle(process);
-    return alive;
+    return WaitForSingleObject(master->stopEvent, 0) == WAIT_OBJECT_0;
 }
 
-/** @brief Terminate a process we started but cannot register. Failures are only logged. */
-static void TerminateQueueProcess(uint32_t processId)
+/** @brief Terminate a process and wait until it is gone, so its files and sockets are free. */
+static void TerminateQueueProcess(const LaunchedProcess& process)
 {
-    HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, processId);
-    if (process == NULL || !TerminateProcess(process, 1))
+    if (!TerminateProcess(process.process, 1) ||
+        WaitForSingleObject(process.process, TERMINATE_WAIT_MS) != WAIT_OBJECT_0)
     {
-        printf("[OriginalMaster] could not terminate process %u\n", (unsigned int)processId);
-    }
-    if (process != NULL)
-    {
-        CloseHandle(process);
+        printf("[OriginalMaster] could not terminate process %u: %lu\n",
+            (unsigned int)process.processId, GetLastError());
     }
 }
 
@@ -85,16 +84,21 @@ static void TerminateQueueProcess(uint32_t processId)
  * The whole find-or-launch runs under one lock, so two CONNECTs for one queue never start two processes.
  * A registered process that has exited is launched again and its entry is updated.
  * Known limitation: a slow launch (up to QUEUE_PROC_READY_TIMEOUT_MS) also delays CONNECTs for other queues.
- * @return false if the registry is full or the queue process cannot be started.
+ * The shutdown ends a running launch, so a thread waiting for the lock gets it soon and then returns false.
+ * @return false if the registry is full, the queue process cannot be started, or the master is stopping.
  */
 static bool FindOrLaunchQueue(MasterState* master, const char* queueName, uint16_t* port)
 {
     ScopedLock<CriticalSection> guard(master->lock);
 
-    const QueueRegistryEntry* entry = master->registry.Find(queueName);
-    if (entry != NULL && IsProcessAlive(entry->processId))
+    if (IsStopping(master))
     {
-        *port = entry->port;
+        return false;
+    }
+    const QueueRegistryEntry* entry = master->registry.Find(queueName);
+    if (QueueRegistry::IsAlive(entry))
+    {
+        *port = entry->process.port;
         return true;
     }
     // Check before launching: a new name in a full registry would only start a process we must kill again.
@@ -104,23 +108,25 @@ static bool FindOrLaunchQueue(MasterState* master, const char* queueName, uint16
         return false;
     }
 
-    uint32_t processId = 0;
-    uint16_t newPort = 0;
+    LaunchedProcess launched = {};
     if (!master->launcher.Launch(master->queueProcPath, queueName, QUEUE_PROC_READY_TIMEOUT_MS,
-            &processId, &newPort))
+            master->stopEvent, &launched))
     {
         printf("[OriginalMaster] failed to start queue process for '%s'\n", queueName);
         return false;
     }
-    if (!master->registry.Register(queueName, newPort, processId))
+    if (!master->registry.Register(queueName, launched))
     {
-        TerminateQueueProcess(processId);   // never leave an unregistered process running
+        // Register did not take the handles. Never leave an unregistered process running.
+        TerminateQueueProcess(launched);
+        CloseHandle(launched.process);
+        CloseHandle(launched.stopEvent);
         return false;
     }
 
     printf("[OriginalMaster] queue '%s' -> process %u, port %u\n",
-        queueName, (unsigned int)processId, (unsigned int)newPort);
-    *port = newPort;
+        queueName, (unsigned int)launched.processId, (unsigned int)launched.port);
+    *port = launched.port;
     return true;
 }
 
@@ -147,22 +153,23 @@ static bool SendPort(TcpConnection* connection, uint16_t port)
 /**
  * @brief Serve one CONNECT request: read it, find or launch the queue, reply, return (caller closes).
  * A wrong message type or an invalid name gets ERROR_MSG(ERR_BAD_FRAME); a failed launch gets
- * ERROR_MSG(ERR_QUEUE_LAUNCH_FAILED).
+ * ERROR_MSG(ERR_QUEUE_LAUNCH_FAILED). A client that does not send its request in time is dropped without a reply.
  */
 static void HandleClient(MasterState* master, TcpConnection* connection)
 {
     FrameHeader header;
     uint8_t body[CONNECT_BODY_SIZE];
-    if (!ReadFrame(connection, &header, body, sizeof(body)))
+    if (!connection->SetCancelEvent(master->stopEvent) || !connection->SetTimeout(CLIENT_REQUEST_TIMEOUT_MS) ||
+        !ReadFrame(connection, &header, body, sizeof(body)))
     {
-        return;   // broken or invalid frame: the stream is out of sync, just close
+        return;   // broken or invalid frame, timeout or shutdown: the stream is out of sync, just close
     }
 
     QueueNameBody request;
     if (header.type != (uint8_t)MessageType::CONNECT || header.bodyLength != CONNECT_BODY_SIZE ||
         !DeserializeQueueNameBody(body, &request) || !IsValidQueueName(request.queueName))
     {
-        if (!SendError(connection, ERR_BAD_FRAME))
+        if (!SendError(connection, ERR_BAD_FRAME) && !IsStopping(master))
         {
             printf("[OriginalMaster] failed to send ERROR_MSG\n");
         }
@@ -170,39 +177,147 @@ static void HandleClient(MasterState* master, TcpConnection* connection)
     }
 
     uint16_t port = 0;
-    bool ok = FindOrLaunchQueue(master, request.queueName, &port)
-        ? SendPort(connection, port)
-        : SendError(connection, ERR_QUEUE_LAUNCH_FAILED);
-    if (!ok)
+    bool found = FindOrLaunchQueue(master, request.queueName, &port);
+    // The launch may have taken longer than the request timeout, so the reply gets its own.
+    bool ok = connection->SetTimeout(CLIENT_REQUEST_TIMEOUT_MS) &&
+        (found ? SendPort(connection, port) : SendError(connection, ERR_QUEUE_LAUNCH_FAILED));
+    if (!ok && !IsStopping(master))
     {
         printf("[OriginalMaster] failed to reply to CONNECT '%s'\n", request.queueName);
     }
 }
 
-/** @brief Thread entry for one client. Takes ownership of the ClientContext and deletes it. */
-static DWORD WINAPI ClientThread(LPVOID parameter)
+/** @brief One accepted client and its thread; owned, joined and deleted by the accept loop's WorkerList. */
+class ClientWorker : public JoinableWorker
 {
-    ClientContext* client = static_cast<ClientContext*>(parameter);
-    HandleClient(client->master, &client->connection);
-    delete client;   // also closes the connection
-    return 0;
+public:
+    explicit ClientWorker(MasterState* master) : master_(master) {}
+
+    /** @brief Return the connection object to accept the client into; owned by the worker. */
+    TcpConnection* Connection() { return &connection_; }
+
+protected:
+    void Run() override
+    {
+        HandleClient(master_, &connection_);
+        connection_.Close();   // now, not when the accept loop gets to deleting the worker
+    }
+
+private:
+    MasterState* master_;
+    TcpConnection connection_;
+};
+
+/** @brief Accept one client and start its thread; false if accepting failed (not if none was waiting). */
+static bool AcceptClient(MasterState* master, TcpListener* listener, WorkerList* clients)
+{
+    ClientWorker* client = new ClientWorker(master);
+    AcceptResult result = listener->TryAccept(client->Connection());
+    if (result != ACCEPT_OK)
+    {
+        delete client;
+        return result == ACCEPT_NONE;
+    }
+    if (!clients->Start(client))
+    {
+        printf("[OriginalMaster] CreateThread failed: %lu\n", GetLastError());
+        delete client;   // the thread never started, so the client is still ours
+    }
+    return true;
 }
 
 /**
- * @brief OriginalMaster entry point: listen on ORIGINAL_MASTER_PORT and answer CONNECT requests.
- * @return 1 if Winsock, the queue process path or the listener cannot be set up; otherwise runs forever.
+ * @brief Accept clients until the stop event is set. One short-lived thread per CONNECT, so a slow client
+ * cannot block the loop; finished threads are joined as soon as they end.
+ * @return false if the loop cannot wait for clients.
  */
-int main()
+static bool AcceptClients(MasterState* master, TcpListener* listener, WorkerList* clients)
 {
-    SocketInit sockets;
-    if (!sockets.IsInitialized())
+    // The wait reports the first signaled handle, so the stop event wins over waiting clients.
+    HANDLE handles[3] = { master->stopEvent, clients->FinishedEvent(), listener->AcceptEvent() };
+    if (handles[2] == NULL)
     {
-        printf("[OriginalMaster] WSAStartup failed\n");
+        return false;
+    }
+    bool failing = false;
+    for (;;)
+    {
+        // After a failure accept is tried again in any case: the event may not be set for that connection again.
+        DWORD signaled = WaitForMultipleObjects(3, handles, FALSE, failing ? 0 : INFINITE);
+        if (signaled == WAIT_FAILED)
+        {
+            return false;
+        }
+        if (signaled == WAIT_OBJECT_0)
+        {
+            return true;
+        }
+        if (signaled == WAIT_OBJECT_0 + 1)
+        {
+            clients->ReleaseFinished();
+            continue;
+        }
+
+        if (AcceptClient(master, listener, clients))
+        {
+            failing = false;
+            continue;
+        }
+        if (!failing)
+        {
+            printf("[OriginalMaster] accept failed; retrying every %u ms\n", (unsigned int)ACCEPT_RETRY_DELAY_MS);
+            failing = true;   // log once, not on every attempt
+        }
+        (void)WaitForSingleObject(master->stopEvent, ACCEPT_RETRY_DELAY_MS);
+    }
+}
+
+/**
+ * @brief Ask every queue process to stop and wait for all of them with one common deadline.
+ * A process that misses it is terminated. Called after every client thread was joined.
+ */
+static void StopQueueProcesses(QueueRegistry* registry, ULONGLONG deadline)
+{
+    for (uint32_t i = 0; i < registry->Size(); ++i)
+    {
+        const QueueRegistryEntry* entry = registry->At(i);
+        if (!SetEvent(entry->process.stopEvent))
+        {
+            printf("[OriginalMaster] cannot signal the stop event of '%s': %lu\n", entry->name, GetLastError());
+        }
+    }
+    for (uint32_t i = 0; i < registry->Size(); ++i)
+    {
+        const QueueRegistryEntry* entry = registry->At(i);
+        ULONGLONG now = GetTickCount64();
+        DWORD remaining = now < deadline ? (DWORD)(deadline - now) : 0;
+        if (WaitForSingleObject(entry->process.process, remaining) != WAIT_OBJECT_0)
+        {
+            printf("[OriginalMaster] ERROR: queue '%s' (process %u) did not stop in time; terminating it\n",
+                entry->name, (unsigned int)entry->process.processId);
+            TerminateQueueProcess(entry->process);
+            continue;
+        }
+        DWORD exitCode = 0;
+        if (GetExitCodeProcess(entry->process.process, &exitCode))
+        {
+            printf("[OriginalMaster] queue '%s' (process %u) stopped, exit code %lu\n",
+                entry->name, (unsigned int)entry->process.processId, exitCode);
+        }
+    }
+}
+
+/** @brief Create everything the master owns, serve clients, release everything. @return the exit code. */
+static int RunMaster()
+{
+    MasterState master;
+    master.stopEvent = ConsoleStop::Install();
+    SocketInit sockets;   // declared before the listener and the clients, so WSACleanup comes after them
+    if (master.stopEvent == NULL || !sockets.IsInitialized())
+    {
+        printf("[OriginalMaster] cannot install the console handler or start Winsock\n");
         return 1;
     }
-
-    // Static: client threads are detached and may still use it; it must outlive every one of them.
-    static MasterState master;
     if (!BuildQueueProcPath(master.queueProcPath, MAX_PATH))
     {
         printf("[OriginalMaster] cannot build the queue process path\n");
@@ -218,25 +333,44 @@ int main()
     printf("[OriginalMaster] listening on port %u, queue process: %s\n",
         (unsigned int)ORIGINAL_MASTER_PORT, master.queueProcPath);
 
-    // One short-lived thread per CONNECT, so a slow client cannot block the accept loop.
-    // Graceful shutdown is Step 6.
-    for (;;)
+    WorkerList clients;
+    bool ok = AcceptClients(&master, &listener, &clients);
+    if (!ok)
     {
-        ClientContext* client = new ClientContext();
-        client->master = &master;
-        if (!listener.Accept(&client->connection))
-        {
-            delete client;
-            continue;
-        }
-
-        HANDLE thread = CreateThread(NULL, 0, ClientThread, client, 0, NULL);
-        if (thread == NULL)
-        {
-            printf("[OriginalMaster] CreateThread failed: %lu\n", GetLastError());
-            delete client;   // the thread never started, so the context is still ours
-            continue;
-        }
-        CloseHandle(thread);   // detached: the thread deletes its own context
+        printf("[OriginalMaster] the accept loop failed: %lu\n", GetLastError());
+        (void)SetEvent(master.stopEvent);   // end the client threads the same way
     }
+
+    ULONGLONG stopTick = GetTickCount64();
+    printf("[OriginalMaster] shutting down\n");
+    listener.Close();
+    clients.JoinAll();   // the stop event ends their receives, sends and a launch in progress
+    StopQueueProcesses(&master.registry, stopTick + QUEUE_PROC_STOP_TIMEOUT_MS);
+    master.registry.Clear();
+    printf("[OriginalMaster] stopped in %u ms\n", (unsigned int)(GetTickCount64() - stopTick));
+    return ok ? 0 : 1;
+}
+
+/**
+ * @brief OriginalMaster entry point: listen on ORIGINAL_MASTER_PORT and answer CONNECT requests until Ctrl+C,
+ * Ctrl+Break or closing the console; then stop the queue processes and clean up.
+ * @return 0 after a graceful stop; 1 if the console handler, Winsock, the queue process path or the listener
+ *         cannot be set up; EXIT_CODE_LEAK (Debug build only) if CRT heap memory was not released.
+ */
+int main()
+{
+    int exitCode = RunMaster();
+
+#ifdef _DEBUG
+    // Every thread has been joined and everything allocated with new or malloc released. The static objects of
+    // this process allocate nothing on the CRT heap, so each block listed here is a leak.
+    (void)_CrtSetReportMode(_CRT_WARN, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+    (void)_CrtSetReportFile(_CRT_WARN, _CRTDBG_FILE_STDERR);
+    if (_CrtDumpMemoryLeaks())
+    {
+        fprintf(stderr, "[OriginalMaster] CRT leak check: memory was not released\n");
+        return EXIT_CODE_LEAK;
+    }
+#endif
+    return exitCode;
 }

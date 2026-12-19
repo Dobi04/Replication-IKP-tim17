@@ -28,10 +28,13 @@ uint32_t JobProcessIds(HANDLE job, uint32_t* ids, uint32_t capacity);
 
 /**
  * @brief Start OriginalMaster.exe in a kill-on-close job; children it starts join the job automatically.
+ * The master gets a process group of its own (its ID is the process ID), so a test can send it Ctrl+Break
+ * without reaching the test process.
  * @param masterProcessId Receives the master's process ID (may be NULL).
+ * @param executablePath Another path of the master; NULL means next to the test executable.
  * @return the job handle (close it with StopJob), or NULL on failure.
  */
-HANDLE StartMasterInJob(uint32_t* masterProcessId);
+HANDLE StartMasterInJob(uint32_t* masterProcessId, const char* executablePath = NULL);
 
 /**
  * @brief End every process in the job, wait until they have exited, then close the job handle.
