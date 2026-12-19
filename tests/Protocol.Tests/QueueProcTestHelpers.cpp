@@ -90,6 +90,11 @@ bool TestDataDir::LogPath(const char* queueName, char* path, DWORD capacity) con
     return sprintf_s(path, capacity, "%s\\%s.log", path_, queueName) > 0;
 }
 
+bool TestDataDir::StagingPath(const char* queueName, char* path, DWORD capacity) const
+{
+    return sprintf_s(path, capacity, "%s\\%s.integrity", path_, queueName) > 0;
+}
+
 bool TestDataDir::Remove()
 {
     if (removed_ || path_[0] == '\0')
@@ -175,10 +180,84 @@ bool SendDeviceData(TcpConnection* device, uint32_t deviceNumber, uint32_t seque
            WriteFrame(device, (uint8_t)MessageType::DEVICE_DATA, bytes, sizeof(bytes));
 }
 
-bool DeviceCanStillSend(uint16_t port)
+DeviceReply TryConnectDevice(TcpConnection* device, const char* queueName, uint16_t port)
+{
+    QueueNameBody request;
+    memset(&request, 0, sizeof(request));
+    uint8_t bytes[CONNECT_BODY_SIZE];
+    FrameHeader header;
+    uint8_t reply[CONNECT_REPLY_BODY_SIZE];
+    if (strcpy_s(request.queueName, sizeof(request.queueName), queueName) != 0 ||
+        !SerializeQueueNameBody(&request, bytes) || !device->Connect("127.0.0.1", port) ||
+        !WriteFrame(device, (uint8_t)MessageType::CONNECT, bytes, sizeof(bytes)) ||
+        !ReadFrame(device, &header, reply, sizeof(reply)))
+    {
+        device->Close();
+        return DEVICE_NO_ANSWER;
+    }
+
+    if (header.type == (uint8_t)MessageType::CONNECT_REPLY && header.bodyLength == CONNECT_REPLY_BODY_SIZE)
+    {
+        PortBody portBody;
+        if (DeserializePortBody(reply, &portBody) && portBody.port == port)
+        {
+            return DEVICE_READY;
+        }
+        device->Close();
+        return DEVICE_NO_ANSWER;
+    }
+
+    DeviceReply result = DEVICE_NO_ANSWER;
+    ErrorBody error;
+    if (header.type == (uint8_t)MessageType::BUSY && header.bodyLength == 0)
+    {
+        result = DEVICE_BUSY;
+    }
+    else if (header.type == (uint8_t)MessageType::ERROR_MSG && header.bodyLength == ERROR_BODY_SIZE &&
+             DeserializeErrorBody(reply, &error) && error.errorCode == ERR_BAD_FRAME)
+    {
+        result = DEVICE_REJECTED;
+    }
+    if (ReadFrame(device, &header, reply, sizeof(reply)))
+    {
+        result = DEVICE_NO_ANSWER;   // the queue process must close the connection after BUSY or ERROR_MSG
+    }
+    device->Close();
+    return result;
+}
+
+bool ConnectDevice(TcpConnection* device, const char* queueName, uint16_t port)
+{
+    ULONGLONG deadline = GetTickCount64() + DELIVERY_TIMEOUT_MS;
+    for (;;)
+    {
+        DeviceReply reply = TryConnectDevice(device, queueName, port);
+        if (reply != DEVICE_BUSY || GetTickCount64() >= deadline)
+        {
+            return reply == DEVICE_READY;
+        }
+        Sleep(20);
+    }
+}
+
+bool ReadDeviceError(TcpConnection* device, uint16_t* errorCode)
+{
+    FrameHeader header;
+    uint8_t bytes[ERROR_BODY_SIZE];
+    ErrorBody error;
+    if (!ReadFrame(device, &header, bytes, sizeof(bytes)) || header.type != (uint8_t)MessageType::ERROR_MSG ||
+        header.bodyLength != ERROR_BODY_SIZE || !DeserializeErrorBody(bytes, &error))
+    {
+        return false;
+    }
+    *errorCode = error.errorCode;
+    return true;
+}
+
+bool DeviceCanStillSend(const char* queueName, uint16_t port)
 {
     TcpConnection device;
-    return device.Connect("127.0.0.1", port) && SendDeviceData(&device, 9, 0);
+    return ConnectDevice(&device, queueName, port) && SendDeviceData(&device, 9, 0);
 }
 
 // ---------------------------------------------------------------------------------------------

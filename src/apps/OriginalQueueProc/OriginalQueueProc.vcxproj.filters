@@ -21,6 +21,8 @@
     <ClCompile Include="CopyLink.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="IntegrityUpdate.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="IntegrityUpdate.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="GetMessagesRelay.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="GetMessagesRelay.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="LocalLog.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="LocalLog.cpp"><Filter>Source Files</Filter></ClCompile>
   </ItemGroup>

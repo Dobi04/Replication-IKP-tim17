@@ -10,6 +10,7 @@
 #include "Net/TcpConnection.h"
 #include "../../src/apps/OriginalMaster/ProcessLauncher.h"
 #include "../../src/apps/OriginalMaster/QueueRegistry.h"
+#include "FakeCopy.h"
 #include "ProcessTestHelpers.h"
 
 #include <stdio.h>
@@ -18,7 +19,7 @@
 #include "ClientLib/ClientLib.h"   // last: removes the Windows SendMessage macro
 
 // Step 2 tests: queue names, QueueRegistry, ready pipe, ProcessLauncher and the real OriginalMaster.exe.
-// The end-to-end tests start OriginalMaster.exe and need port 5000: do not run another master meanwhile.
+// The end-to-end tests start OriginalMaster.exe and need ports 5000 and 6000 (FakeCopy): do not run another master meanwhile.
 
 TEST(QueueNameValidation)
 {
@@ -324,6 +325,8 @@ static bool ConnectWithRetry(const char* queueName)
 TEST(OriginalMasterEndToEnd)
 {
     SocketInit sockets;
+    FakeCopy copy;   // since Step 5 Connect succeeds only after the integrity update
+    ASSERT_TRUE(copy.Start());
     HANDLE job = StartMasterInJob(NULL);
     ASSERT_TRUE(job != NULL);
     JobGuard guard(job);   // ends the master and every queue process it started
@@ -385,6 +388,8 @@ TEST(OriginalMasterEndToEnd)
 TEST(OriginalMasterRelaunchesDeadQueueProc)
 {
     SocketInit sockets;
+    FakeCopy copy;   // since Step 5 Connect succeeds only after the integrity update
+    ASSERT_TRUE(copy.Start());
     uint32_t masterId = 0;
     HANDLE job = StartMasterInJob(&masterId);
     ASSERT_TRUE(job != NULL);
