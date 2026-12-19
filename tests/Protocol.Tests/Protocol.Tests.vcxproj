@@ -54,6 +54,7 @@
     <ClCompile Include="LocalLogTests.cpp" />
     <ClCompile Include="OriginalQueueProcReliabilityTests.cpp" />
     <ClCompile Include="OriginalMasterTests.cpp" />
+    <ClCompile Include="CopyMasterTests.cpp" />
     <ClCompile Include="ProcessTestHelpers.cpp" />
     <ClInclude Include="ProcessTestHelpers.h" />
     <ClCompile Include="QueueProcTestHelpers.cpp" />
@@ -79,6 +80,16 @@
     </ProjectReference>
     <ProjectReference Include="..\..\src\apps\OriginalQueueProc\OriginalQueueProc.vcxproj">
       <Project>{88888888-8888-8888-8888-888888888888}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\apps\CopyMaster\CopyMaster.vcxproj">
+      <Project>{77777777-7777-7777-7777-777777777777}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\apps\CopyQueueProc\CopyQueueProc.vcxproj">
+      <Project>{99999999-9999-9999-9999-999999999999}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
       <LinkLibraryDependencies>false</LinkLibraryDependencies>
     </ProjectReference>
