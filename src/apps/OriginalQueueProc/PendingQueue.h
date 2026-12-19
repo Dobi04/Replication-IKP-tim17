@@ -77,10 +77,17 @@ public:
      * @param timeoutMs Maximum wait for a free slot (INFINITE to wait without limit). It does not bound
      *        the wait for another producer that is writing its log record.
      * @param assignedId Receives the assigned messageId (may be NULL).
-     * @return false if no slot became free in time or the log append failed; nothing is queued then
-     *         and the ID is not used.
+     * @return false if no slot became free in time or before StopProducers, or the log append failed;
+     *         nothing is queued then and the ID is not used.
      */
     bool Enqueue(const DataBody& body, DWORD timeoutMs, uint64_t* assignedId);
+
+    /**
+     * @brief Shutdown: from now on Enqueue does not wait for a free slot, and waiting calls return false.
+     * An Enqueue that finds a free slot still stores its message.
+     * @return false if the event cannot be set.
+     */
+    bool StopProducers();
 
     /**
      * @brief Take the oldest UNSENT message for sending, if fewer than maxInFlight are IN_FLIGHT.
@@ -150,4 +157,5 @@ private:
     mutable CriticalSection lock_;     // protects all fields above; held only briefly
     CriticalSection producerLock_;     // serializes Enqueue: ID, log record and queue order agree
     Event notFull_;            // manual reset: set while usedSlots_ < PENDING_QUEUE_CAPACITY
+    Event producersStopped_;   // manual reset: set by StopProducers, never reset
 };

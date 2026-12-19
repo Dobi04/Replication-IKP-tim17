@@ -23,31 +23,31 @@ struct QueueProcContext;
  * If the measurement cannot be written to the LocalLog, it is not queued: the device gets
  * ERROR_MSG(ERR_UNKNOWN) and the connection is closed.
  *
- * Ownership: AcceptThread allocates the worker with new and accepts the connection into it.
- * After a successful Start the worker's own thread owns the object and deletes it when the
- * device disconnects; after a failed Start the caller still owns it.
+ * Shutdown: the connection uses devicesStop as its cancel event, so a blocked receive or send ends at once;
+ * PendingQueue::StopProducers and GetMessagesRelay::Stop end the other waits. A measurement that was read
+ * completely is still stored if the pending queue has a free slot.
+ *
+ * Ownership: AcceptThread allocates the worker with new and accepts the connection into it. After a successful
+ * WorkerList::Start the list owns it, and joins the thread before it deletes the worker.
  */
-class DeviceWorker
+class DeviceWorker : public JoinableWorker
 {
 public:
     /** @brief Construct a worker for the given queue; the connection is accepted into Connection(). */
     explicit DeviceWorker(QueueProcContext* context);
-    DeviceWorker(const DeviceWorker&) = delete;
-    DeviceWorker& operator=(const DeviceWorker&) = delete;
 
     /** @brief Return the connection object to accept the device into; owned by the worker. */
     TcpConnection* Connection();
 
-    /**
-     * @brief Start the worker thread (detached). On success the thread owns and deletes this object.
-     * @return false if the thread cannot be created; the caller must then delete the worker.
-     */
-    bool Start();
+protected:
+    /** @brief Thread body: Serve, then close the connection. */
+    void Run() override;
 
 private:
-    static DWORD WINAPI ThreadMain(LPVOID parameter);
-    /** @brief Serve the device until it disconnects or sends an invalid frame. */
-    void Run();
+    /** @brief Serve the device until it disconnects, sends an invalid frame, or the process shuts down. */
+    void Serve();
+    /** @brief Return true once the device workers must end. */
+    bool IsStopping();
     /** @brief Check the first frame and answer it. @return true if the device may be served. */
     bool Handshake();
     /** @brief Store one DEVICE_DATA body. @return false if the connection must be closed. */

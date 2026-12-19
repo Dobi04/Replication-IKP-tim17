@@ -5,20 +5,40 @@
 
 #include <stdio.h>
 
-/** @brief Pair with the Copy side, retrying every PAIR_RETRY_DELAY_MS until it succeeds. */
-static void PairWithCopy(QueueProcContext* context)
+/** @brief Reason a session ends with when the process is shutting down; it is not logged. */
+#define REASON_STOPPING "shutting down"
+
+/** @brief Return true once the sender must stop. */
+static bool IsStopping(QueueProcContext* context)
+{
+    return context->senderStop.Wait(0) == WAIT_OBJECT_0;
+}
+
+/**
+ * @brief Pair with the Copy side, retrying every PAIR_RETRY_DELAY_MS until it succeeds.
+ * @return false if the sender must stop.
+ */
+static bool PairWithCopy(QueueProcContext* context)
 {
     bool reported = false;
     while (!context->copy.Pair(context->queueName))
     {
+        if (IsStopping(context))
+        {
+            return false;
+        }
         if (!reported)
         {
             printf("[OriginalQueueProc %s] Copy side not reachable, retrying every %u ms\n",
                 context->queueName, (unsigned int)PAIR_RETRY_DELAY_MS);
             reported = true;   // log once per event, not on every attempt
         }
-        Sleep(PAIR_RETRY_DELAY_MS);
+        if (context->senderStop.Wait(PAIR_RETRY_DELAY_MS) == WAIT_OBJECT_0)
+        {
+            return false;
+        }
     }
+    return true;
 }
 
 /**
@@ -40,6 +60,10 @@ static const char* RunIntegrityUpdate(QueueProcContext* context)
     IntegrityResult result;
     while (!context->integrity.IsComplete(&result))
     {
+        if (IsStopping(context))
+        {
+            return REASON_STOPPING;
+        }
         if (context->copy.IsBroken())
         {
             return "connection broke during the integrity update";
@@ -52,9 +76,14 @@ static const char* RunIntegrityUpdate(QueueProcContext* context)
     }
 
     ULONGLONG completed = GetTickCount64();
-    while (!context->copy.IsBroken() && GetTickCount64() - completed < INTEGRITY_SETTLE_MS)
+    while (!context->copy.IsBroken() && !IsStopping(context) &&
+           GetTickCount64() - completed < INTEGRITY_SETTLE_MS)
     {
         (void)context->senderWake.Wait(INTEGRITY_SETTLE_MS / 10);
+    }
+    if (IsStopping(context))
+    {
+        return REASON_STOPPING;
     }
     if (context->copy.IsBroken())
     {
@@ -79,6 +108,10 @@ static const char* RunSession(QueueProcContext* context)
 {
     for (;;)
     {
+        if (IsStopping(context))
+        {
+            return REASON_STOPPING;
+        }
         if (context->copy.IsBroken())
         {
             return "connection closed by Copy, invalid frame or ERROR_MSG";
@@ -128,7 +161,10 @@ DWORD WINAPI SenderThread::ThreadMain(LPVOID parameter)
     QueueProcContext* context = static_cast<QueueProcContext*>(parameter);
     for (;;)
     {
-        PairWithCopy(context);
+        if (!PairWithCopy(context))
+        {
+            return 0;
+        }
         const char* reason = NULL;
         if (!context->integrity.IsSynchronized())
         {
@@ -145,17 +181,29 @@ DWORD WINAPI SenderThread::ThreadMain(LPVOID parameter)
         context->relay.LinkDown();    // a device waiting for RESPONSE gets ERR_PEER_UNAVAILABLE
         context->integrity.Abort();   // an unfinished update starts again from the beginning
         uint32_t resend = context->pending.ResetInFlight();
+        if (IsStopping(context))
+        {
+            return 0;   // main logs how many messages stay in the LocalLog
+        }
         printf("[OriginalQueueProc %s] connection to Copy lost (%s); %u message(s) pending, %u to resend; "
             "pairing again\n", context->queueName, reason, (unsigned int)context->pending.Size(),
             (unsigned int)resend);
 
         // A pause before the first new PAIR_HELLO: a Copy that fails on every message (e.g. a full
         // disk) must not make the two processes reconnect in a tight loop.
-        Sleep(PAIR_RETRY_DELAY_MS);
+        if (context->senderStop.Wait(PAIR_RETRY_DELAY_MS) == WAIT_OBJECT_0)
+        {
+            return 0;
+        }
     }
 }
 
 bool SenderThread::Start(QueueProcContext* context)
 {
     return context != NULL && thread_.Start(ThreadMain, context);
+}
+
+void SenderThread::Join()
+{
+    (void)thread_.Join();
 }

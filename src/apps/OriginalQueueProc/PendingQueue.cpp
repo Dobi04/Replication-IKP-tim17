@@ -12,7 +12,8 @@ PendingQueue::PendingQueue()
       inFlightCount_(0),
       nextMessageId_(1),   // raised by Restore (LocalLog) and RaiseNextMessageId (Copy)
       log_(NULL),
-      notFull_(true, true)
+      notFull_(true, true),
+      producersStopped_(true, false)
 {
     memset(entries_, 0, sizeof(entries_));
 }
@@ -110,9 +111,11 @@ bool PendingQueue::Enqueue(const DataBody& body, DWORD timeoutMs, uint64_t* assi
         }
         // Full: wait outside lock_ until the ACK thread frees a slot. Only the producer holding
         // producerLock_ adds entries, so a slot freed now stays free.
-        if (notFull_.Wait(timeoutMs) != WAIT_OBJECT_0)
+        // notFull_ comes first: at shutdown a message that still fits is stored.
+        HANDLE handles[2] = { notFull_.Handle(), producersStopped_.Handle() };
+        if (WaitForMultipleObjects(2, handles, FALSE, timeoutMs) != WAIT_OBJECT_0)
         {
-            return false;   // timeout (or a failed wait)
+            return false;   // timeout, shutdown (or a failed wait)
         }
     }
 
@@ -137,6 +140,11 @@ bool PendingQueue::Enqueue(const DataBody& body, DWORD timeoutMs, uint64_t* assi
         *assignedId = stored.messageId;
     }
     return true;
+}
+
+bool PendingQueue::StopProducers()
+{
+    return producersStopped_.Set();
 }
 
 bool PendingQueue::TakeNextUnsent(DataBody* outBody, uint32_t maxInFlight)

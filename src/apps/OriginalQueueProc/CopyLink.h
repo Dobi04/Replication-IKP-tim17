@@ -10,6 +10,13 @@
 #define COPY_HOST_ENV "REPLICATION_COPY_HOST"
 /** @brief CopyMaster host used when COPY_HOST_ENV is not set. */
 #define DEFAULT_COPY_HOST "127.0.0.1"
+/** @brief Longest time for one TCP connect to CopyMaster or Copy-QueueProc. */
+#define COPY_CONNECT_TIMEOUT_MS 5000
+/**
+ * @brief Longest time for PAIR_HELLO and its reply. CopyMaster may first start Copy-QueueProc, so this must
+ * stay above QUEUE_PROC_READY_TIMEOUT_MS.
+ */
+#define PAIR_REPLY_TIMEOUT_MS 8000
 
 /**
  * @brief Direct TCP connection from Original-QueueProc to its pair Copy-QueueProc, one session at a time.
@@ -27,6 +34,9 @@
  * threads is safe in Winsock). The socket is shut down first, which ends a blocked ReadFrame but keeps
  * the handle valid, and it is closed only after the ACK thread has said it stopped reading, so the ACK
  * thread never uses a closed handle. The two auto-reset events are set exactly once per session.
+ * The stop event (SetStopEvent) ends every blocked connect, send and receive of both threads. The ACK thread
+ * must keep serving sessions until the sender has ended, because Disconnect waits for readerStopped.
+ * An established connection has no receive timeout: it may be idle for a long time.
  */
 class CopyLink
 {
@@ -37,11 +47,17 @@ public:
     CopyLink& operator=(const CopyLink&) = delete;
 
     /**
+     * @brief Let stopEvent (manual reset, not owned) end all blocking calls. Call before the threads start.
+     * @return false if the connection cannot be prepared.
+     */
+    bool SetStopEvent(HANDLE stopEvent);
+
+    /**
      * @brief Pair with the Copy side for queueName and open the direct connection (a new session).
      * On success clears the broken flag and wakes the ACK thread. Sender thread only, and only while
      * no session is open (at start or after Disconnect).
-     * @return false if CopyMaster cannot be reached, answers ERROR_MSG or a bad reply,
-     *         or Copy-QueueProc cannot be reached; the caller may try again later.
+     * @return false if CopyMaster cannot be reached, answers ERROR_MSG or a bad reply, Copy-QueueProc
+     *         cannot be reached, a time limit passes or the stop event is set; the caller may try again later.
      */
     bool Pair(const char* queueName);
 
@@ -57,8 +73,11 @@ public:
      */
     void Disconnect();
 
-    /** @brief Wait until a new session has started. @return false on timeout. ACK thread only. */
-    bool WaitSessionStarted(DWORD timeoutMs);
+    /**
+     * @brief Wait until a new session has started. ACK thread only.
+     * @return false if stopEvent was set first (or the wait failed).
+     */
+    bool WaitSessionStarted(HANDLE stopEvent);
 
     /**
      * @brief Read one frame from Copy-QueueProc into caller-owned storage. ACK thread only.
@@ -76,6 +95,7 @@ public:
 
 private:
     TcpConnection connection_;
+    HANDLE stopEvent_;         // not owned, may be NULL
     Event sessionStarted_;     // auto reset: set by Pair, consumed by the ACK thread
     Event readerStopped_;      // auto reset: set by the ACK thread, consumed by Disconnect
     volatile LONG broken_;     // 0 or 1, changed with InterlockedExchange

@@ -44,15 +44,20 @@ struct QueueProcContext;
  * behind RESPONSE packets.
  *
  * The same thread serves every session, so the thread count stays N + 3.
+ *
+ * Shutdown: senderStop ends every wait, connect and send of this thread. It then closes the session
+ * (CopyLink::Disconnect, which needs the ACK thread) and returns. Unacknowledged messages stay in the LocalLog.
  */
 class SenderThread
 {
 public:
     /**
-     * @brief Start the thread. The context must outlive the thread (it is never stopped before Step 6).
+     * @brief Start the thread. The context must outlive the thread (see Join).
      * @return false if context is NULL or the thread cannot be created.
      */
     bool Start(QueueProcContext* context);
+    /** @brief Wait until the thread has ended; set senderStop first. Returns at once if it was never started. */
+    void Join();
 
 private:
     static DWORD WINAPI ThreadMain(LPVOID parameter);

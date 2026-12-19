@@ -11,6 +11,7 @@
 /** @brief Buffer size for the CopyMaster host name or IP address. */
 #define COPY_HOST_CAPACITY 256
 
+static_assert(PAIR_REPLY_TIMEOUT_MS > QUEUE_PROC_READY_TIMEOUT_MS, "CopyMaster may start a process first");
 static_assert(ERROR_BODY_SIZE <= CONNECT_REPLY_BODY_SIZE, "reply buffer must fit ERROR_MSG");
 
 /** @brief Copy the CopyMaster host into host: the environment variable if set, otherwise the default. */
@@ -23,11 +24,12 @@ static void ReadCopyHost(char* host, size_t capacity)
     }
 }
 
-/** @brief Ask CopyMaster for the Copy-QueueProc port of queueName; false on any error or ERROR_MSG. */
-static bool RequestCopyPort(const char* host, const char* queueName, uint16_t* port)
+/** @brief Ask CopyMaster for the Copy-QueueProc port of queueName; false on any error, ERROR_MSG or limit. */
+static bool RequestCopyPort(const char* host, const char* queueName, HANDLE stopEvent, uint16_t* port)
 {
     TcpConnection master;   // short-lived: CopyMaster answers one request and closes
-    if (!master.Connect(host, COPY_MASTER_PORT))
+    if (!master.SetCancelEvent(stopEvent) || !master.SetTimeout(COPY_CONNECT_TIMEOUT_MS) ||
+        !master.Connect(host, COPY_MASTER_PORT) || !master.SetTimeout(PAIR_REPLY_TIMEOUT_MS))
     {
         return false;
     }
@@ -67,10 +69,17 @@ static bool RequestCopyPort(const char* host, const char* queueName, uint16_t* p
 }
 
 CopyLink::CopyLink()
-    : sessionStarted_(false, false),
+    : stopEvent_(NULL),
+      sessionStarted_(false, false),
       readerStopped_(false, false),
       broken_(1)   // no session yet
 {
+}
+
+bool CopyLink::SetStopEvent(HANDLE stopEvent)
+{
+    stopEvent_ = stopEvent;
+    return connection_.SetCancelEvent(stopEvent);
 }
 
 bool CopyLink::Pair(const char* queueName)
@@ -84,15 +93,16 @@ bool CopyLink::Pair(const char* queueName)
     ReadCopyHost(host, sizeof(host));
 
     uint16_t port = 0;
-    if (!RequestCopyPort(host, queueName, &port))
+    if (!RequestCopyPort(host, queueName, stopEvent_, &port))
     {
         return false;
     }
     // Copy-QueueProc runs on the same machine as the CopyMaster that started it.
-    if (!connection_.Connect(host, port))
+    if (!connection_.SetTimeout(COPY_CONNECT_TIMEOUT_MS) || !connection_.Connect(host, port))
     {
         return false;
     }
+    (void)connection_.SetTimeout(INFINITE);   // removing the limit cannot fail; the link may be idle for long
 
     printf("[OriginalQueueProc %s] paired with Copy-QueueProc %s:%u\n", queueName, host, (unsigned int)port);
     InterlockedExchange(&broken_, 0);
@@ -133,9 +143,10 @@ void CopyLink::Disconnect()
     connection_.Close();
 }
 
-bool CopyLink::WaitSessionStarted(DWORD timeoutMs)
+bool CopyLink::WaitSessionStarted(HANDLE stopEvent)
 {
-    return sessionStarted_.Wait(timeoutMs) == WAIT_OBJECT_0;
+    HANDLE handles[2] = { sessionStarted_.Handle(), stopEvent };
+    return WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0;
 }
 
 bool CopyLink::ReadFrame(FrameHeader* header, uint8_t* body, uint32_t capacity)

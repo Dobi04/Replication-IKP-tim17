@@ -5,6 +5,7 @@
 GetMessagesRelay::GetMessagesRelay()
     : state_(TRANSFER_IDLE),
       linkUp_(false),
+      stopped_(false),
       request_(NULL),
       lastActivity_(0),
       idle_(true, true),
@@ -15,7 +16,7 @@ GetMessagesRelay::GetMessagesRelay()
 void GetMessagesRelay::SetStateLocked(TransferState state)
 {
     state_ = state;
-    if (state == TRANSFER_IDLE)
+    if (state == TRANSFER_IDLE || stopped_)
     {
         (void)idle_.Set();
     }
@@ -41,6 +42,10 @@ RelayStatus GetMessagesRelay::Request(RelayRequest* request)
     {
         {
             ScopedLock<CriticalSection> guard(lock_);
+            if (stopped_)
+            {
+                return RELAY_STOPPED;
+            }
             if (!linkUp_)
             {
                 return RELAY_PEER_UNAVAILABLE;
@@ -52,7 +57,7 @@ RelayStatus GetMessagesRelay::Request(RelayRequest* request)
                 return RELAY_OK;
             }
         }
-        // LinkDown also makes the relay idle, so a waiting worker sees a broken link at once.
+        // LinkDown and Stop also set idle_, so a waiting worker sees a broken link or the shutdown at once.
         if (idle_.Wait(INFINITE) != WAIT_OBJECT_0)
         {
             return RELAY_WAIT_FAILED;
@@ -75,7 +80,8 @@ RelayStatus GetMessagesRelay::Next(RelayRequest* request)
                 return request->failure;
             }
         }
-        // Every transfer ends with a packet or a failure: the sender's RESPONSE timeout and LinkDown see to it.
+        // Every transfer ends with a packet or a failure: the sender's RESPONSE timeout,
+        // LinkDown and Stop see to it.
         if (request->changed.Wait(INFINITE) != WAIT_OBJECT_0)
         {
             return RELAY_WAIT_FAILED;
@@ -106,6 +112,16 @@ void GetMessagesRelay::Cancel(RelayRequest* request)
         SetStateLocked(TRANSFER_IDLE);   // GET_MESSAGES was not sent yet
     }
     (void)slotFree_.Set();
+}
+
+void GetMessagesRelay::Stop()
+{
+    ScopedLock<CriticalSection> guard(lock_);
+    stopped_ = true;
+    FailRequestLocked(RELAY_STOPPED);
+    // A request that was not sent yet is dropped; an active transfer goes on without a device.
+    SetStateLocked(state_ == TRANSFER_REQUESTED ? TRANSFER_IDLE : state_);
+    (void)slotFree_.Set();   // the ACK thread may be waiting for the detached device
 }
 
 bool GetMessagesRelay::TakeRequest()

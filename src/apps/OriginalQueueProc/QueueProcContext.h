@@ -11,14 +11,22 @@
 
 /**
  * @brief State of one Original-QueueProc, shared by all its threads.
- * Created once in main as a static object, so it outlives every (detached) thread.
+ * Created in main and deleted there after every other thread has been joined.
  * Each member synchronizes itself; queueName is written before any thread
  * starts and devicePort before the first device is accepted; both are only read after that.
  */
 struct QueueProcContext
 {
     /** @brief Construct the shared state; queueName is filled in by main. */
-    QueueProcContext() : devicePort(0), senderWake(false, false) { queueName[0] = '\0'; }
+    QueueProcContext()
+        : devicePort(0),
+          senderWake(false, false),
+          devicesStop(true, false),
+          senderStop(true, false),
+          ackStop(true, false)
+    {
+        queueName[0] = '\0';
+    }
     QueueProcContext(const QueueProcContext&) = delete;
     QueueProcContext& operator=(const QueueProcContext&) = delete;
 
@@ -31,4 +39,9 @@ struct QueueProcContext
     GetMessagesRelay relay;           // a device's GET_MESSAGES, relayed over the Copy link
     Event senderWake;                 // auto reset: new message, ACK, GET_MESSAGES, finished integrity
                                       // update or broken link; the sender also polls
+
+    // Shutdown, one step after the other (main.cpp). All are manual reset and never reset.
+    Event devicesStop;                // device workers must end
+    Event senderStop;                 // the sender must end the Copy session and return
+    Event ackStop;                    // the ACK thread must return; set only after the sender has ended
 };
