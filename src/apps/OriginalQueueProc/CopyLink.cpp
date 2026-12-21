@@ -113,6 +113,11 @@ bool CopyLink::SendData(const DataBody& body)
            WriteFrame(&connection_, (uint8_t)MessageType::DATA, bytes, sizeof(bytes));
 }
 
+bool CopyLink::SendGetMessages()
+{
+    return WriteFrame(&connection_, (uint8_t)MessageType::GET_MESSAGES, NULL, 0);
+}
+
 void CopyLink::Disconnect()
 {
     MarkBroken();

@@ -62,6 +62,8 @@
     <ClCompile Include="CopyLink.cpp" />
     <ClInclude Include="IntegrityUpdate.h" />
     <ClCompile Include="IntegrityUpdate.cpp" />
+    <ClInclude Include="GetMessagesRelay.h" />
+    <ClCompile Include="GetMessagesRelay.cpp" />
     <ClInclude Include="LocalLog.h" />
     <ClCompile Include="LocalLog.cpp" />
   </ItemGroup>

@@ -1,6 +1,6 @@
 #pragma once
 
-// Helpers shared by the tests that run the real OriginalQueueProc.exe (Step 3 and Step 4 tests).
+// Helpers shared by the tests that run the real OriginalQueueProc.exe (Step 3 to Step 5 tests).
 
 #include "Common/Protocol.h"
 #include "Net/TcpConnection.h"
@@ -43,6 +43,8 @@ public:
     const char* Path() const;
     /** @brief Build "<folder>\<queueName>.log". */
     bool LogPath(const char* queueName, char* path, DWORD capacity) const;
+    /** @brief Build "<folder>\<queueName>.integrity" (staging file of the integrity update). */
+    bool StagingPath(const char* queueName, char* path, DWORD capacity) const;
     /** @brief Delete the folder and its files now (also done by the destructor); false if something is left. */
     bool Remove();
 
@@ -76,8 +78,29 @@ bool StartQueueProc(const char* queueName, QueueProcGuard* guard, uint16_t* port
 /** @brief Send one DEVICE_DATA frame, the way ClientLib.SendMessage does. */
 bool SendDeviceData(TcpConnection* device, uint32_t deviceNumber, uint32_t sequence);
 
+/** @brief How the queue process answered the CONNECT of a device. */
+enum DeviceReply
+{
+    DEVICE_READY,          // CONNECT_REPLY with the right port
+    DEVICE_BUSY,           // BUSY, then the connection was closed
+    DEVICE_REJECTED,       // ERROR_MSG(ERR_BAD_FRAME), then the connection was closed
+    DEVICE_NO_ANSWER       // anything else
+};
+
+/** @brief Connect to the queue process and send CONNECT once; the device stays open only for DEVICE_READY. */
+DeviceReply TryConnectDevice(TcpConnection* device, const char* queueName, uint16_t port);
+
+/**
+ * @brief Connect a device the way ClientLib does: repeat while the queue process answers BUSY, at most
+ * DELIVERY_TIMEOUT_MS. @return true after CONNECT_REPLY.
+ */
+bool ConnectDevice(TcpConnection* device, const char* queueName, uint16_t port);
+
+/** @brief Read one ERROR_MSG from the queue process; false if anything else arrives. */
+bool ReadDeviceError(TcpConnection* device, uint16_t* errorCode);
+
 /** @brief Connect a new device and send one measurement: proves the queue process still serves devices. */
-bool DeviceCanStillSend(uint16_t port);
+bool DeviceCanStillSend(const char* queueName, uint16_t port);
 
 /**
  * @brief Count the threads of a process: all of them, and those started by our own code (start address

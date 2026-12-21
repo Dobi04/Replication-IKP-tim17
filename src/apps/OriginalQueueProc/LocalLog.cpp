@@ -145,7 +145,13 @@ LocalLog::~LocalLog()
 
 bool LocalLog::BuildPath(const char* queueName, wchar_t* path, uint32_t capacity)
 {
-    if (queueName == NULL || queueName[0] == '\0' || path == NULL || capacity == 0)
+    return BuildDataFilePath(queueName, L".log", path, capacity);
+}
+
+bool LocalLog::BuildDataFilePath(const char* queueName, const wchar_t* extension, wchar_t* path,
+    uint32_t capacity)
+{
+    if (queueName == NULL || queueName[0] == '\0' || extension == NULL || path == NULL || capacity == 0)
     {
         return false;
     }
@@ -188,7 +194,7 @@ bool LocalLog::BuildPath(const char* queueName, wchar_t* path, uint32_t capacity
         return false;
     }
 
-    // "<folder>\<queue>.log"; queue names are ASCII [a-z0-9_-] (contract 13.1).
+    // "<folder>\<queue><extension>"; queue names are ASCII [a-z0-9_-] (contract 13.1).
     if (wcscat_s(path, capacity, L"\\") != 0)
     {
         return false;
@@ -203,7 +209,7 @@ bool LocalLog::BuildPath(const char* queueName, wchar_t* path, uint32_t capacity
         path[position++] = (wchar_t)(unsigned char)*c;
     }
     path[position] = L'\0';
-    return wcscat_s(path, capacity, L".log") == 0;
+    return wcscat_s(path, capacity, extension) == 0;
 }
 
 bool LocalLog::Open(const wchar_t* path)

@@ -9,6 +9,8 @@
 
 /** @brief messageId of the ACK sent by SendUnknownAckFirst; never assigned in these tests. */
 #define FAKE_COPY_UNKNOWN_ID 424242
+/** @brief Room for the largest RESPONSE body. */
+#define FAKE_COPY_PACKET_CAPACITY (RESPONSE_HEADER_SIZE + INTEGRITY_PACKET_MAX_RECORDS * DATA_BODY_SIZE)
 
 FakeCopy::FakeCopy()
     : peerPort_(0),
@@ -36,6 +38,16 @@ FakeCopy::FakeCopy()
       sessionMode_(SESSION_NORMAL),
       sessionFrames_(0),
       sessionAcks_(0),
+      packet_((uint8_t*)calloc(FAKE_COPY_PACKET_CAPACITY, 1)),
+      packetDelay_(0),
+      holdResponses_(false),
+      responseHeld_(false),
+      faultPacket_(0),
+      packetFault_(FAKE_RESPONSE_NO_FAULT),
+      getMessagesCount_(0),
+      getMessagesCounter_(0),
+      packetCount_(0),
+      answerCount_(0),
       pairCount_(0),
       sessionCount_(0)
 {
@@ -50,11 +62,13 @@ FakeCopy::~FakeCopy()
     free(storedFlag_);
     free(ackedFlag_);
     free(held_);
+    free(packet_);
 }
 
 bool FakeCopy::Start()
 {
-    if (frames_ == NULL || stored_ == NULL || storedFlag_ == NULL || ackedFlag_ == NULL || held_ == NULL)
+    if (frames_ == NULL || stored_ == NULL || storedFlag_ == NULL || ackedFlag_ == NULL || held_ == NULL ||
+        packet_ == NULL)
     {
         return false;
     }
@@ -153,6 +167,200 @@ bool FakeCopy::WaitFor(uint32_t (FakeCopy::*counter)(), uint32_t count, DWORD ti
         Sleep(10);
     }
     return true;
+}
+
+DataBody FakeCopy::PreloadedMessage(uint64_t messageId)
+{
+    DataBody body;
+    body.messageId = messageId;
+    body.deviceNumber = (uint32_t)(messageId % 97);
+    body.current = 0.5f * (float)messageId;
+    body.voltage = 229.75f;
+    body.power = 0.25f * (float)messageId;
+    return body;
+}
+
+bool FakeCopy::Preload(uint64_t firstId, uint32_t count)
+{
+    ScopedLock<CriticalSection> guard(lock_);
+    if (firstId == 0 || firstId + count - 1 > FAKE_COPY_MAX_ID || storedFlag_ == NULL || stored_ == NULL ||
+        ackedFlag_ == NULL)
+    {
+        return false;
+    }
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        stored_[firstId + i] = PreloadedMessage(firstId + i);
+        storedFlag_[firstId + i] = 1;
+        ackedFlag_[firstId + i] = 1;
+    }
+    return true;
+}
+
+void FakeCopy::SetPacketDelay(DWORD delayMs)
+{
+    ScopedLock<CriticalSection> guard(lock_);
+    packetDelay_ = delayMs;
+}
+
+void FakeCopy::HoldResponses()
+{
+    ScopedLock<CriticalSection> guard(lock_);
+    holdResponses_ = true;
+}
+
+bool FakeCopy::ReleaseResponses(bool keepHolding)
+{
+    {
+        ScopedLock<CriticalSection> guard(lock_);
+        holdResponses_ = keepHolding;
+        if (!responseHeld_)
+        {
+            return false;
+        }
+        responseHeld_ = false;
+    }
+    if (SendResponses())
+    {
+        return true;
+    }
+    ScopedLock<CriticalSection> guard(lock_);
+    if (peer_ != NULL)
+    {
+        (void)peer_->Shutdown();   // the peer thread then ends the session
+    }
+    return false;
+}
+
+void FakeCopy::FailAtPacket(uint32_t packetNumber, FakeResponseFault fault)
+{
+    ScopedLock<CriticalSection> guard(lock_);
+    faultPacket_ = packetNumber;
+    packetFault_ = fault;
+}
+
+uint32_t FakeCopy::GetMessagesCount()
+{
+    ScopedLock<CriticalSection> guard(lock_);
+    return getMessagesCount_;
+}
+
+LONGLONG FakeCopy::LastGetMessagesCounter()
+{
+    ScopedLock<CriticalSection> guard(lock_);
+    return getMessagesCounter_;
+}
+
+uint32_t FakeCopy::PacketCount()
+{
+    ScopedLock<CriticalSection> guard(lock_);
+    return packetCount_;
+}
+
+uint32_t FakeCopy::AnswerCount()
+{
+    ScopedLock<CriticalSection> guard(lock_);
+    return answerCount_;
+}
+
+bool FakeCopy::WaitForGetMessages(uint32_t count, DWORD timeoutMs)
+{
+    return WaitFor(&FakeCopy::GetMessagesCount, count, timeoutMs);
+}
+
+bool FakeCopy::WaitForPackets(uint32_t count, DWORD timeoutMs)
+{
+    return WaitFor(&FakeCopy::PacketCount, count, timeoutMs);
+}
+
+bool FakeCopy::SendPacketLocked(uint16_t count, uint8_t isLast, uint32_t bodyLength)
+{
+    // Not SerializeResponseHeader: it would refuse the invalid headers some tests need.
+    packet_[0] = (uint8_t)(count >> 8);
+    packet_[1] = (uint8_t)(count & 0xFF);
+    packet_[2] = isLast;
+    return peer_ != NULL && WriteFrame(peer_, (uint8_t)MessageType::RESPONSE, packet_, bodyLength);
+}
+
+bool FakeCopy::SendResponses()
+{
+    uint32_t remaining = 0;
+    uint64_t lastId = 0;   // messages stored after the request are not part of the answer
+    DWORD delay = 0;
+    uint32_t faultPacket = 0;
+    FakeResponseFault fault = FAKE_RESPONSE_NO_FAULT;
+    {
+        ScopedLock<CriticalSection> guard(lock_);
+        for (uint64_t id = 1; id <= FAKE_COPY_MAX_ID; ++id)
+        {
+            if (storedFlag_[id])
+            {
+                ++remaining;
+                lastId = id;
+            }
+        }
+        delay = packetDelay_;
+        faultPacket = faultPacket_;
+        fault = packetFault_;
+        faultPacket_ = 0;   // one-shot
+        packetFault_ = FAKE_RESPONSE_NO_FAULT;
+    }
+
+    uint64_t nextId = 1;
+    for (uint32_t number = 1; ; ++number)
+    {
+        if (number > 1 && delay > 0)
+        {
+            Sleep(delay);   // outside lock_, so ACKs can be sent between two packets
+        }
+
+        ScopedLock<CriticalSection> guard(lock_);
+        uint32_t count = 0;
+        while (nextId <= lastId && count < INTEGRITY_PACKET_MAX_RECORDS)
+        {
+            if (storedFlag_[nextId])
+            {
+                if (!SerializeDataBody(&stored_[nextId], packet_ + RESPONSE_HEADER_SIZE + count * DATA_BODY_SIZE))
+                {
+                    return false;
+                }
+                ++count;
+            }
+            ++nextId;
+        }
+        remaining -= count;
+        uint8_t isLast = remaining == 0 ? 1 : 0;
+        uint32_t length = RESPONSE_HEADER_SIZE + count * DATA_BODY_SIZE;
+
+        if (number == faultPacket && fault == FAKE_RESPONSE_DROP)
+        {
+            return false;
+        }
+        // After an invalid packet keep the session: the Original must be the one that closes it.
+        if (number == faultPacket && fault == FAKE_RESPONSE_COUNT_TOO_BIG)
+        {
+            return SendPacketLocked(INTEGRITY_PACKET_MAX_RECORDS + 1, isLast, FAKE_COPY_PACKET_CAPACITY);
+        }
+        if (number == faultPacket && fault == FAKE_RESPONSE_WRONG_LENGTH)
+        {
+            return SendPacketLocked((uint16_t)count, isLast, length - 1);
+        }
+        if (number == faultPacket && fault == FAKE_RESPONSE_BAD_LAST_VALUE)
+        {
+            return SendPacketLocked((uint16_t)count, 2, length);
+        }
+
+        if (!SendPacketLocked((uint16_t)count, isLast, length))
+        {
+            return false;
+        }
+        ++packetCount_;
+        if (isLast)
+        {
+            ++answerCount_;
+            return fault != FAKE_RESPONSE_LAST_TWICE || SendPacketLocked((uint16_t)count, isLast, length);
+        }
+    }
 }
 
 bool FakeCopy::WaitForUnique(uint32_t count, DWORD timeoutMs)
@@ -318,6 +526,7 @@ void FakeCopy::ServePeer()
         {
             ScopedLock<CriticalSection> guard(lock_);
             peer_ = NULL;
+            responseHeld_ = false;
             heldCount_ = 0;   // held ACKs belong to the ended connection
         }
         delete connection;    // closes the socket
@@ -332,8 +541,28 @@ void FakeCopy::ServeSession(TcpConnection* connection)
         uint8_t bytes[DATA_BODY_SIZE];
         DataBody data;
         // Only this thread reads; ACKs are written under lock_ by this or the test thread.
-        if (!ReadFrame(connection, &header, bytes, sizeof(bytes)) ||
-            header.type != (uint8_t)MessageType::DATA || header.bodyLength != DATA_BODY_SIZE ||
+        if (!ReadFrame(connection, &header, bytes, sizeof(bytes)))
+        {
+            return;
+        }
+        if (header.type == (uint8_t)MessageType::GET_MESSAGES && header.bodyLength == 0)
+        {
+            bool held = false;
+            {
+                ScopedLock<CriticalSection> guard(lock_);
+                ++getMessagesCount_;
+                LARGE_INTEGER now;
+                getMessagesCounter_ = QueryPerformanceCounter(&now) ? now.QuadPart : 0;
+                held = holdResponses_;
+                responseHeld_ = held;
+            }
+            if (!held && !SendResponses())
+            {
+                return;
+            }
+            continue;
+        }
+        if (header.type != (uint8_t)MessageType::DATA || header.bodyLength != DATA_BODY_SIZE ||
             !DeserializeDataBody(bytes, &data))
         {
             return;

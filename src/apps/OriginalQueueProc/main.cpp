@@ -13,7 +13,8 @@
 
 /**
  * @brief Open the queue's LocalLog, read it back and put the pending messages into the queue.
- * Pending messages keep their IDs and are sent first after pairing; the next ID is maxIdLocal + 1.
+ * Pending messages keep their IDs and are sent first after pairing; the next ID is maxIdLocal + 1
+ * until the integrity update raises it. Also prepares the path of the integrity staging file.
  * @return false if the log cannot be opened or read; the process must not accept devices then.
  */
 static bool RecoverLocalLog(QueueProcContext* context)
@@ -37,8 +38,8 @@ static bool RecoverLocalLog(QueueProcContext* context)
         return false;
     }
 
-    // TODO(Step 5): the integrity update provides maxIdCopy; then nextId = max(maxIdCopy, maxIdLocal) + 1
-    // (contract section 9). Until then only the local log is known.
+    // Only the local log is known here. The integrity update (SenderThread) raises the next ID to
+    // max(maxIdCopy, maxIdLocal) + 1 before any device is served (contract section 9).
     uint64_t nextMessageId = maxIdLocal + 1;
     if (!context->pending.Restore(recovered, pendingCount, nextMessageId))
     {
@@ -46,6 +47,13 @@ static bool RecoverLocalLog(QueueProcContext* context)
         return false;
     }
     context->pending.AttachLog(&context->log);
+
+    if (!LocalLog::BuildDataFilePath(context->queueName, STAGING_FILE_EXTENSION, path, LOCAL_LOG_PATH_CAPACITY) ||
+        !context->integrity.SetStagingPath(path))
+    {
+        fprintf(stderr, "[OriginalQueueProc %s] cannot build the staging file path\n", context->queueName);
+        return false;
+    }
 
     if (maxIdLocal > 0 || discarded > 0)
     {
@@ -57,12 +65,13 @@ static bool RecoverLocalLog(QueueProcContext* context)
 }
 
 /**
- * @brief Original-QueueProc entry point (Step 4 version), started by OriginalMaster as
+ * @brief Original-QueueProc entry point (Step 5 version), started by OriginalMaster as
  * "OriginalQueueProc --queue <name> --ready-pipe <handle>".
  *
  * Reads its LocalLog back (pending messages and the next messageId), listens on port 0, starts the
  * sender and ACK threads, reports the assigned port through the ready pipe, and then the main thread
- * becomes the accept thread (one DeviceWorker per device).
+ * becomes the accept thread (one DeviceWorker per device). Devices get BUSY until the sender and ACK
+ * threads have finished the integrity update with the Copy.
  * With N connected devices the process has N + 3 threads: N workers, accept (main), sender, ACK.
  * @return 1 on bad arguments or if it cannot recover its log, listen, start its threads or report its port;
  *         otherwise runs until terminated (graceful shutdown is Step 6).
@@ -79,16 +88,15 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    // The device port is reported only after the log is recovered (design v3: the port opens after the
-    // message counter is restored).
+    // The log is read first: the integrity update and the devices need the recovered state.
     if (!RecoverLocalLog(&context))
     {
         (void)ReportReadyPort(readyPipe, 0);   // only closes the pipe: the master sees the failure at once
         return 1;
     }
 
-    // BUSY decision (a): the process listens from startup. In Step 5 it will answer devices
-    // with BUSY until the integrity update is finished.
+    // BUSY decision (a): the process listens from startup and answers devices with BUSY until
+    // the integrity update is finished (contract section 13.5).
     SocketInit sockets;
     TcpListener listener;
     if (!sockets.IsInitialized() || !listener.Listen(0))
@@ -111,6 +119,7 @@ int main(int argc, char* argv[])
     }
 
     uint16_t port = listener.GetPort();   // the port the OS assigned to the port-0 listener
+    context.devicePort = port;            // before the first Accept, so every worker sees it
     if (!ReportReadyPort(readyPipe, port))
     {
         fprintf(stderr, "[OriginalQueueProc %s] cannot report port to the master\n", context.queueName);

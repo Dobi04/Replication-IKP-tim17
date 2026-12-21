@@ -11,6 +11,7 @@
     <ClCompile Include="OriginalQueueProcTests.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="LocalLogTests.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="OriginalQueueProcReliabilityTests.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="IntegrityUpdateTests.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="OriginalMasterTests.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="CopyMasterTests.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="ProcessTestHelpers.cpp"><Filter>Source Files</Filter></ClCompile>
@@ -21,6 +22,7 @@
     <ClInclude Include="FakeCopy.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="..\..\src\apps\OriginalQueueProc\PendingQueue.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\src\apps\OriginalQueueProc\LocalLog.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\src\apps\OriginalQueueProc\IntegrityUpdate.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\src\apps\OriginalMaster\QueueRegistry.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\src\apps\OriginalMaster\ProcessLauncher.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="main.cpp"><Filter>Source Files</Filter></ClCompile>

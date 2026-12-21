@@ -10,7 +10,7 @@ PendingQueue::PendingQueue()
       cursor_(0),
       pendingCount_(0),
       inFlightCount_(0),
-      nextMessageId_(1),   // main calls Restore after reading the LocalLog
+      nextMessageId_(1),   // raised by Restore (LocalLog) and RaiseNextMessageId (Copy)
       log_(NULL),
       notFull_(true, true)
 {
@@ -76,6 +76,17 @@ bool PendingQueue::Restore(const DataBody* bodies, uint32_t count, uint64_t next
     nextMessageId_ = nextMessageId;
     UpdateEvents();
     return true;
+}
+
+uint64_t PendingQueue::RaiseNextMessageId(uint64_t nextMessageId)
+{
+    ScopedLock<CriticalSection> producers(producerLock_);
+    ScopedLock<CriticalSection> guard(lock_);
+    if (nextMessageId > nextMessageId_)
+    {
+        nextMessageId_ = nextMessageId;
+    }
+    return nextMessageId_;
 }
 
 bool PendingQueue::Enqueue(const DataBody& body, DWORD timeoutMs, uint64_t* assignedId)
