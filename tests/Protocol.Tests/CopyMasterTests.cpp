@@ -1,5 +1,6 @@
 #include "../TestFramework.h"
 #include "Common/Constants.h"
+#include "Common/LogFormat.h"
 #include "Common/MessageTypes.h"
 #include "Common/Protocol.h"
 #include "Common/Sync.h"
@@ -8,6 +9,7 @@
 #include "Net/TcpConnection.h"
 #include "ProcessTestHelpers.h"
 
+#include <stdio.h>
 #include <string.h>
 
 // Step 2 tests for the Copy side: the real CopyMaster.exe answers PAIR_HELLO with the port of a
@@ -259,6 +261,119 @@ TEST(CopyMasterRelaunchesDeadQueueProc)
     ASSERT_TRUE(RequestCopyPort("red-relaunch", &samePort));   // the new process is reused, not started again
     ASSERT_EQ(samePort, port);
     ASSERT_EQ(JobProcessCount(job), 3u);
+
+    return true;
+}
+
+// Step 3 tests for Copy-QueueProc. The test plays Original-QueueProc: it pairs through CopyMaster, sends DATA
+// one message at a time and waits for each ACK, as in Step 3 (no send window, no GET_MESSAGES).
+
+/** @brief Longest wait for one ACK from Copy-QueueProc; a missing ACK fails the test instead of blocking it. */
+#define COPY_ACK_TIMEOUT_MS 5000
+/** @brief Number of messages the Step 3 test sends (milestone M2). */
+#define COPY_TEST_MESSAGES 100
+
+/** @brief Build the path of the log Copy-QueueProc keeps for queueName ("copy-data" next to the executables). */
+static bool BuildCopyLogPath(const char* queueName, char* path, DWORD capacity)
+{
+    char fileName[QUEUE_NAME_MAX + 32];
+    return sprintf_s(fileName, sizeof(fileName), "copy-data\\%s.log", queueName) > 0 &&
+           BuildSiblingPath(fileName, path, capacity);
+}
+
+/**
+ * @brief Read the messageIds of the DATA records in a Copy log, oldest first, into the caller's ids.
+ * Copy-QueueProc may have the log open for writing, so it is opened for reading with write sharing.
+ * @return the number of records, or -1 if the file cannot be read or holds a partial or unexpected record.
+ */
+static int ReadCopyLogIds(const char* path, uint64_t* ids, int capacity)
+{
+    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        return -1;
+    }
+    int count = 0;
+    bool valid = true;
+    uint8_t record[LOG_DATA_RECORD_SIZE];
+    for (;;)
+    {
+        DWORD read = 0;
+        if (!ReadFile(file, record, sizeof(record), &read, NULL))
+        {
+            valid = false;
+            break;
+        }
+        if (read == 0)
+        {
+            break;   // end of the file
+        }
+        DataBody body;
+        if (read != sizeof(record) || record[0] != LOG_RECORD_DATA || !DeserializeDataBody(record + 1, &body) ||
+            count >= capacity)
+        {
+            valid = false;
+            break;
+        }
+        ids[count++] = body.messageId;
+    }
+    CloseHandle(file);
+    return valid ? count : -1;
+}
+
+/** @brief Send one DATA frame the way Original-QueueProc does; true if the reply is the ACK with the same ID. */
+static bool SendDataExpectAck(TcpConnection* connection, uint64_t messageId)
+{
+    DataBody body = {};
+    body.messageId = messageId;
+    body.deviceNumber = 1;
+    body.current = 1.5f;
+    body.voltage = 230.0f;
+    body.power = body.current * body.voltage;
+    uint8_t bytes[DATA_BODY_SIZE];
+
+    FrameHeader reply;
+    uint8_t replyBody[ACK_BODY_SIZE];
+    AckBody ack;
+    return SerializeDataBody(&body, bytes) &&
+           WriteFrame(connection, (uint8_t)MessageType::DATA, bytes, sizeof(bytes)) &&
+           ReadFrame(connection, &reply, replyBody, sizeof(replyBody)) &&
+           reply.type == (uint8_t)MessageType::ACK && reply.bodyLength == ACK_BODY_SIZE &&
+           DeserializeAckBody(replyBody, &ack) && ack.messageId == messageId;
+}
+
+TEST(CopyQueueProcStoresEachMessageBeforeItsAck)
+{
+    SocketInit sockets;
+    const char* queueName = "red-copy-store";
+    char logPath[MAX_PATH];
+    ASSERT_TRUE(BuildCopyLogPath(queueName, logPath, MAX_PATH));
+    (void)DeleteFileA(logPath);   // start from an empty log; on the first run the file does not exist yet
+
+    HANDLE job = StartCopyMasterInJob(NULL);
+    ASSERT_TRUE(job != NULL);
+    JobGuard guard(job);   // ends the master and the Copy-QueueProc it started
+    uint16_t port = 0;
+    ASSERT_TRUE(RequestCopyPortWithRetry(queueName, &port));
+
+    TcpConnection original;   // plays Original-QueueProc on the direct connection
+    ASSERT_TRUE(original.Connect("127.0.0.1", port));
+    ASSERT_TRUE(original.SetTimeout(COPY_ACK_TIMEOUT_MS));
+
+    // One message at a time: when its ACK arrives, the message must already be the last record of the log.
+    uint64_t ids[COPY_TEST_MESSAGES + 1];
+    for (uint64_t id = 1; id <= COPY_TEST_MESSAGES; ++id)
+    {
+        ASSERT_TRUE(SendDataExpectAck(&original, id));
+        int count = ReadCopyLogIds(logPath, ids, COPY_TEST_MESSAGES + 1);
+        ASSERT_EQ(count, (int)id);
+        ASSERT_EQ(ids[count - 1], id);
+    }
+
+    // A resent message (as after a reconnect) gets its ACK again but is not written a second time.
+    ASSERT_TRUE(SendDataExpectAck(&original, 50));
+    ASSERT_EQ(ReadCopyLogIds(logPath, ids, COPY_TEST_MESSAGES + 1), COPY_TEST_MESSAGES);
 
     return true;
 }
