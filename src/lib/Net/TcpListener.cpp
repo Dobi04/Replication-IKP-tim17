@@ -2,7 +2,7 @@
 
 #pragma comment(lib, "ws2_32.lib")
 
-TcpListener::TcpListener() : socketHandle(INVALID_SOCKET)
+TcpListener::TcpListener() : socketHandle(INVALID_SOCKET), acceptEvent_(NULL)
 {
 }
 
@@ -69,6 +69,56 @@ bool TcpListener::Accept(TcpConnection* outConnection)
     return outConnection->Attach(accepted);
 }
 
+HANDLE TcpListener::AcceptEvent()
+{
+    if (socketHandle == INVALID_SOCKET || acceptEvent_ != NULL)
+    {
+        return acceptEvent_;
+    }
+    HANDLE created = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (created == NULL)
+    {
+        return NULL;
+    }
+    if (WSAEventSelect(socketHandle, created, FD_ACCEPT) == SOCKET_ERROR)
+    {
+        (void)CloseHandle(created);
+        return NULL;
+    }
+    acceptEvent_ = created;
+    return acceptEvent_;
+}
+
+AcceptResult TcpListener::TryAccept(TcpConnection* outConnection)
+{
+    if (socketHandle == INVALID_SOCKET || acceptEvent_ == NULL || outConnection == NULL)
+    {
+        return ACCEPT_FAILED;
+    }
+    // Reset before accept: accept sets the event again if another connection is waiting.
+    if (!ResetEvent(acceptEvent_))
+    {
+        return ACCEPT_FAILED;
+    }
+    const SOCKET accepted = accept(socketHandle, NULL, NULL);
+    if (accepted == INVALID_SOCKET)
+    {
+        return WSAGetLastError() == WSAEWOULDBLOCK ? ACCEPT_NONE : ACCEPT_FAILED;
+    }
+    // The event selection must be cleared first: while it is active the socket cannot be made blocking.
+    u_long blocking = 0;
+    if (WSAEventSelect(accepted, NULL, 0) == SOCKET_ERROR ||
+        ioctlsocket(accepted, FIONBIO, &blocking) == SOCKET_ERROR)
+    {
+        if (closesocket(accepted) == SOCKET_ERROR)
+        {
+            OutputDebugStringA("closesocket failed for an accepted socket.\n");
+        }
+        return ACCEPT_FAILED;
+    }
+    return outConnection->Attach(accepted) ? ACCEPT_OK : ACCEPT_FAILED;
+}
+
 void TcpListener::Close()
 {
     if (socketHandle != INVALID_SOCKET)
@@ -78,5 +128,13 @@ void TcpListener::Close()
             OutputDebugStringA("closesocket failed while closing a TCP listener.\n");
         }
         socketHandle = INVALID_SOCKET;
+    }
+    if (acceptEvent_ != NULL)
+    {
+        if (!CloseHandle(acceptEvent_))
+        {
+            OutputDebugStringA("CloseHandle failed for an accept event.\n");
+        }
+        acceptEvent_ = NULL;
     }
 }

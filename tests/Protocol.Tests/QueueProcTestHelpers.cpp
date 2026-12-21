@@ -5,7 +5,6 @@
 #include "Common/LogFormat.h"
 #include "Common/MessageTypes.h"
 #include "Net/FrameIO.h"
-#include "../../src/apps/OriginalMaster/ProcessLauncher.h"
 #include "ProcessTestHelpers.h"
 
 #include <TlHelp32.h>
@@ -162,14 +161,87 @@ void QueueProcGuard::Terminate()
         TerminateById(processId);
         processId = 0;
     }
+    if (process != NULL)
+    {
+        CloseHandle(process);
+        CloseHandle(stopEvent);
+        process = NULL;
+        stopEvent = NULL;
+    }
 }
 
 bool StartQueueProc(const char* queueName, QueueProcGuard* guard, uint16_t* port)
 {
     char path[MAX_PATH];
     ProcessLauncher launcher;
-    return BuildSiblingPath("OriginalQueueProc.exe", path, MAX_PATH) &&
-           launcher.Launch(path, queueName, QUEUE_PROC_READY_TIMEOUT_MS, &guard->processId, port);
+    LaunchedProcess launched;
+    if (!BuildSiblingPath("OriginalQueueProc.exe", path, MAX_PATH) ||
+        !launcher.Launch(path, queueName, QUEUE_PROC_READY_TIMEOUT_MS, NULL, &launched))
+    {
+        return false;
+    }
+    guard->Terminate();   // normally unused; never lose the handles of an earlier process
+    guard->processId = launched.processId;
+    guard->process = launched.process;
+    guard->stopEvent = launched.stopEvent;
+    *port = launched.port;
+    return true;
+}
+
+bool RequestFromMaster(uint8_t type, const char* queueName, FrameHeader* reply,
+    uint8_t* replyBody, uint32_t capacity)
+{
+    TcpConnection master;
+    if (!master.Connect("127.0.0.1", ORIGINAL_MASTER_PORT))
+    {
+        return false;
+    }
+
+    QueueNameBody body;
+    memset(&body, 0, sizeof(body));
+    if (strcpy_s(body.queueName, sizeof(body.queueName), queueName) != 0)
+    {
+        return false;
+    }
+    uint8_t bytes[CONNECT_BODY_SIZE];
+    return SerializeQueueNameBody(&body, bytes) &&
+           WriteFrame(&master, type, bytes, sizeof(bytes)) &&
+           ReadFrame(&master, reply, replyBody, capacity);
+}
+
+bool RequestPort(const char* queueName, uint16_t* port)
+{
+    FrameHeader reply;
+    uint8_t body[CONNECT_REPLY_BODY_SIZE];
+    PortBody portBody;
+    if (!RequestFromMaster((uint8_t)MessageType::CONNECT, queueName, &reply, body, sizeof(body)) ||
+        reply.type != (uint8_t)MessageType::CONNECT_REPLY ||
+        reply.bodyLength != CONNECT_REPLY_BODY_SIZE ||
+        !DeserializePortBody(body, &portBody))
+    {
+        return false;
+    }
+    *port = portBody.port;
+    return true;
+}
+
+bool WaitForMaster()
+{
+    for (int attempt = 0; attempt < 100; ++attempt)
+    {
+        TcpConnection probe;
+        if (probe.Connect("127.0.0.1", ORIGINAL_MASTER_PORT))
+        {
+            return true;
+        }
+        Sleep(50);
+    }
+    return false;
+}
+
+bool SendGetMessages(TcpConnection* device)
+{
+    return WriteFrame(device, (uint8_t)MessageType::GET_MESSAGES, NULL, 0);
 }
 
 bool SendDeviceData(TcpConnection* device, uint32_t deviceNumber, uint32_t sequence)

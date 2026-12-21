@@ -18,15 +18,18 @@ struct QueueProcContext;
  * ignored. An ERROR_MSG, a closed connection or an invalid frame ends the session: the link is marked
  * broken, the sender is woken, and the thread reports that it stopped reading, then waits for the
  * next session. The same thread serves every session, so the thread count stays N + 3.
+ * It returns once ackStop is set and no session is open.
  */
 class AckThread
 {
 public:
     /**
-     * @brief Start the thread. The context must outlive the thread (it is never stopped before Step 6).
+     * @brief Start the thread. The context must outlive the thread (see Join).
      * @return false if context is NULL or the thread cannot be created.
      */
     bool Start(QueueProcContext* context);
+    /** @brief Wait until the thread has ended; set ackStop first. Returns at once if it was never started. */
+    void Join();
 
 private:
     static DWORD WINAPI ThreadMain(LPVOID parameter);

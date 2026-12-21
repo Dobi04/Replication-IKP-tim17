@@ -95,12 +95,6 @@ static bool StagingHoldsPreloaded(const char* path, uint64_t firstId, uint32_t c
     return ok;
 }
 
-/** @brief Send GET_MESSAGES the way ClientLib does. */
-static bool SendGetMessages(TcpConnection* device)
-{
-    return WriteFrame(device, (uint8_t)MessageType::GET_MESSAGES, NULL, 0);
-}
-
 /**
  * @brief Read one whole answer to GET_MESSAGES and check that it is preloaded records 1..expected in order.
  * @param packets Receives the number of RESPONSE packets.
@@ -143,21 +137,6 @@ static bool ReadPreloadedAnswer(TcpConnection* device, uint32_t expected, uint32
         return false;
     }
     return true;
-}
-
-/** @brief Wait until OriginalMaster.exe listens on its port. */
-static bool WaitForMaster()
-{
-    for (int attempt = 0; attempt < 100; ++attempt)
-    {
-        TcpConnection probe;
-        if (probe.Connect("127.0.0.1", ORIGINAL_MASTER_PORT))
-        {
-            return true;
-        }
-        Sleep(50);
-    }
-    return false;
 }
 
 // ---------------------------------------------------------------------------------------------

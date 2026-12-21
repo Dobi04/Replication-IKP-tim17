@@ -110,6 +110,33 @@ TEST(PendingQueueIsBoundedAndBlocksWhenFull)
     return true;
 }
 
+TEST(PendingQueueStopProducersEndsOnlyTheWait)
+{
+    PendingQueue* queue = new PendingQueue();
+    for (uint32_t i = 0; i < PENDING_QUEUE_CAPACITY; ++i)
+    {
+        ASSERT_TRUE(queue->Enqueue(MakeMeasurement(1, i), 0, NULL));
+    }
+    BlockedProducer producer = { queue, 0, 0 };
+    Thread thread;
+    ASSERT_TRUE(thread.Start(BlockedProducerThread, &producer));
+    Sleep(100);
+    ASSERT_EQ(InterlockedCompareExchange(&producer.done, 0, 0), 0);
+
+    ASSERT_TRUE(queue->StopProducers());
+    ASSERT_EQ(thread.Join(), 1u);                                          // Enqueue returned false
+    ASSERT_EQ(queue->Size(), (uint32_t)PENDING_QUEUE_CAPACITY);
+    ASSERT_TRUE(!queue->Enqueue(MakeMeasurement(1, 0), INFINITE, NULL));   // later calls do not wait either
+
+    // A message that fits is still stored: a worker finishes the measurement it has already read.
+    ASSERT_TRUE(queue->Remove(1));
+    uint64_t id = 0;
+    ASSERT_TRUE(queue->Enqueue(MakeMeasurement(1, 0), INFINITE, &id));
+    ASSERT_EQ(id, (uint64_t)PENDING_QUEUE_CAPACITY + 1);
+    delete queue;
+    return true;
+}
+
 #define PRODUCER_THREADS 4
 #define MESSAGES_PER_PRODUCER 200
 

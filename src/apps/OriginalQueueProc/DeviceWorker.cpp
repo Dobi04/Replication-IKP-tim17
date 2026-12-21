@@ -28,10 +28,19 @@ TcpConnection* DeviceWorker::Connection()
     return &connection_;
 }
 
+bool DeviceWorker::IsStopping()
+{
+    return context_->devicesStop.Wait(0) == WAIT_OBJECT_0;
+}
+
 bool DeviceWorker::ReplyError(uint16_t errorCode)
 {
     if (!SendError(&connection_, errorCode))
     {
+        if (IsStopping())
+        {
+            return false;   // expected: the shutdown ends every send
+        }
         printf("[OriginalQueueProc %s] failed to send ERROR_MSG to a device\n", context_->queueName);
         return false;
     }
@@ -81,9 +90,17 @@ bool DeviceWorker::HandleDeviceData(const uint8_t* bytes)
     }
 
     // Assigns the messageId, writes and flushes the DATA record, then queues the measurement;
-    // waits while the queue is full. With INFINITE it fails only if the LocalLog append fails.
+    // waits while the queue is full. With INFINITE it fails only if the LocalLog append fails, or if the
+    // process shuts down while the queue is full.
     if (!context_->pending.Enqueue(measurement, INFINITE, NULL))
     {
+        if (IsStopping() && !context_->log.IsFailed())
+        {
+            // No slot, so no DATA record either: the log may hold at most PENDING_QUEUE_CAPACITY pending messages.
+            printf("[OriginalQueueProc %s] shutting down with a full queue: one measurement of device %u was "
+                "not stored\n", context_->queueName, (unsigned int)measurement.deviceNumber);
+            return false;
+        }
         printf("[OriginalQueueProc %s] cannot store a measurement durably; closing the device\n",
             context_->queueName);
         (void)ReplyError(ERR_UNKNOWN);
@@ -121,6 +138,10 @@ bool DeviceWorker::HandleGetMessages()
         // Sent between two complete frames, so the stream stays in sync and the device can go on.
         return ReplyError(ERR_PEER_UNAVAILABLE);
     }
+    if (status == RELAY_STOPPED)
+    {
+        return false;
+    }
     if (status != RELAY_OK)
     {
         printf("[OriginalQueueProc %s] GET_MESSAGES stopped: %s\n", context_->queueName,
@@ -132,6 +153,12 @@ bool DeviceWorker::HandleGetMessages()
 }
 
 void DeviceWorker::Run()
+{
+    Serve();
+    connection_.Close();   // now, not when the accept thread gets to deleting the worker
+}
+
+void DeviceWorker::Serve()
 {
     if (!Handshake())
     {
@@ -164,23 +191,4 @@ void DeviceWorker::Run()
             return;
         }
     }
-}
-
-DWORD WINAPI DeviceWorker::ThreadMain(LPVOID parameter)
-{
-    DeviceWorker* worker = static_cast<DeviceWorker*>(parameter);
-    worker->Run();
-    delete worker;   // also closes the device connection
-    return 0;
-}
-
-bool DeviceWorker::Start()
-{
-    HANDLE thread = CreateThread(NULL, 0, ThreadMain, this, 0, NULL);
-    if (thread == NULL)
-    {
-        return false;
-    }
-    CloseHandle(thread);   // detached: the thread deletes the worker when the device leaves
-    return true;
 }

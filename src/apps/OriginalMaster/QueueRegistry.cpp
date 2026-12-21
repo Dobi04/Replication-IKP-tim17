@@ -2,11 +2,28 @@
 
 #include "Common/QueueName.h"
 
+#include <stdio.h>
 #include <string.h>
 
 QueueRegistry::QueueRegistry() : count(0)
 {
     memset(entries, 0, sizeof(entries));
+}
+
+QueueRegistry::~QueueRegistry()
+{
+    Clear();
+}
+
+void QueueRegistry::CloseHandles(LaunchedProcess* process)
+{
+    if ((process->process != NULL && !CloseHandle(process->process)) ||
+        (process->stopEvent != NULL && !CloseHandle(process->stopEvent)))
+    {
+        printf("[QueueRegistry] CloseHandle failed: %lu\n", GetLastError());
+    }
+    process->process = NULL;
+    process->stopEvent = NULL;
 }
 
 int32_t QueueRegistry::IndexOf(const char* name) const
@@ -27,9 +44,9 @@ int32_t QueueRegistry::IndexOf(const char* name) const
     return -1;
 }
 
-bool QueueRegistry::Register(const char* name, uint16_t port, uint32_t processId)
+bool QueueRegistry::Register(const char* name, const LaunchedProcess& process)
 {
-    if (!IsValidQueueName(name) || port == 0)
+    if (!IsValidQueueName(name) || process.port == 0 || process.process == NULL)
     {
         return false;
     }
@@ -38,8 +55,8 @@ bool QueueRegistry::Register(const char* name, uint16_t port, uint32_t processId
     if (index >= 0)
     {
         // Known queue (e.g. its process was restarted): update in place, never add a duplicate.
-        entries[index].port = port;
-        entries[index].processId = processId;
+        CloseHandles(&entries[index].process);
+        entries[index].process = process;
         return true;
     }
     if (count >= MAX_REGISTERED_QUEUES)
@@ -49,8 +66,7 @@ bool QueueRegistry::Register(const char* name, uint16_t port, uint32_t processId
 
     QueueRegistryEntry* entry = &entries[count];
     strcpy_s(entry->name, sizeof(entry->name), name);   // the registry keeps its own copy of the name
-    entry->port = port;
-    entry->processId = processId;
+    entry->process = process;
     ++count;
     return true;
 }
@@ -61,6 +77,17 @@ const QueueRegistryEntry* QueueRegistry::Find(const char* name) const
     return index >= 0 ? &entries[index] : NULL;
 }
 
+const QueueRegistryEntry* QueueRegistry::At(uint32_t index) const
+{
+    return index < count ? &entries[index] : NULL;
+}
+
+bool QueueRegistry::IsAlive(const QueueRegistryEntry* entry)
+{
+    // A process handle is signaled once the process has exited.
+    return entry != NULL && WaitForSingleObject(entry->process.process, 0) == WAIT_TIMEOUT;
+}
+
 uint32_t QueueRegistry::Size() const
 {
     return count;
@@ -68,6 +95,10 @@ uint32_t QueueRegistry::Size() const
 
 void QueueRegistry::Clear()
 {
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        CloseHandles(&entries[i].process);
+    }
     memset(entries, 0, sizeof(entries));
     count = 0;
 }

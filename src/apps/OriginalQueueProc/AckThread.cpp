@@ -58,7 +58,8 @@ static void ReadFrames(QueueProcContext* context)
         uint8_t body[RESPONSE_BODY_MAX];   // about 12 KB: the largest frame expected from Copy
         if (!context->copy.ReadFrame(&header, body, sizeof(body)))
         {
-            if (!context->copy.IsBroken())   // not ended by the sender itself
+            // Not ended by the sender itself and not by the shutdown:
+            if (!context->copy.IsBroken() && context->senderStop.Wait(0) != WAIT_OBJECT_0)
             {
                 printf("[OriginalQueueProc %s] connection to Copy closed or invalid frame\n", context->queueName);
             }
@@ -108,11 +109,15 @@ DWORD WINAPI AckThread::ThreadMain(LPVOID parameter)
     QueueProcContext* context = static_cast<QueueProcContext*>(parameter);
     for (;;)
     {
-        if (!context->copy.WaitSessionStarted(INFINITE))
+        if (!context->copy.WaitSessionStarted(context->ackStop.Handle()))
         {
+            if (context->ackStop.Wait(0) == WAIT_OBJECT_0)
+            {
+                return 0;
+            }
             printf("[OriginalQueueProc %s] waiting for a Copy session failed: %lu\n",
                 context->queueName, GetLastError());
-            Sleep(SESSION_WAIT_RETRY_MS);
+            (void)context->ackStop.Wait(SESSION_WAIT_RETRY_MS);
             continue;
         }
         ReadFrames(context);
@@ -125,4 +130,9 @@ DWORD WINAPI AckThread::ThreadMain(LPVOID parameter)
 bool AckThread::Start(QueueProcContext* context)
 {
     return context != NULL && thread_.Start(ThreadMain, context);
+}
+
+void AckThread::Join()
+{
+    (void)thread_.Join();
 }

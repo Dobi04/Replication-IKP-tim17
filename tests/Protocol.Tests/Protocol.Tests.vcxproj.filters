@@ -13,6 +13,9 @@
     <ClCompile Include="OriginalQueueProcReliabilityTests.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="IntegrityUpdateTests.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="OriginalMasterTests.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="ShutdownTests.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="TestChild.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="TestChild.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="CopyMasterTests.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="ProcessTestHelpers.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="ProcessTestHelpers.h"><Filter>Header Files</Filter></ClInclude>

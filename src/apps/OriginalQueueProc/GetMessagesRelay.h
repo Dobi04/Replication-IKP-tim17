@@ -18,6 +18,7 @@ enum RelayStatus
     RELAY_OK,
     RELAY_PEER_UNAVAILABLE,   // the Copy is not connected, or the link broke during the transfer
     RELAY_DEVICE_TOO_SLOW,    // the device did not take a packet within RELAY_DEVICE_TIMEOUT_MS
+    RELAY_STOPPED,            // the process is shutting down
     RELAY_WAIT_FAILED         // a Win32 wait failed
 };
 
@@ -75,6 +76,12 @@ public:
     /** @brief Detach the request (no effect if it has ended); it may be freed afterwards. Device worker only. */
     void Cancel(RelayRequest* request);
 
+    /**
+     * @brief Shutdown: the current request, every waiting one and all later ones end with RELAY_STOPPED.
+     * The packets of an active transfer are still read and discarded, so ACKs behind them arrive. Main thread.
+     */
+    void Stop();
+
     /** @brief Return true if GET_MESSAGES must be sent now; the transfer is active from here on. Sender only. */
     bool TakeRequest();
     /** @brief The link is ready for GET_MESSAGES (paired and synchronized). Sender only. */
@@ -104,9 +111,10 @@ private:
 
     TransferState state_;
     bool linkUp_;
+    bool stopped_;
     RelayRequest* request_;         // not owned; NULL when detached
     ULONGLONG lastActivity_;
-    Event idle_;                    // manual reset: set while state_ is TRANSFER_IDLE
+    Event idle_;                    // manual reset: set while state_ is TRANSFER_IDLE, and after Stop
     Event slotFree_;                // auto reset: the worker released its packet, or detached
     mutable CriticalSection lock_;  // protects everything above and the fields of the request
 };

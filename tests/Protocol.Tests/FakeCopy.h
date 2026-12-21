@@ -132,6 +132,12 @@ public:
     /** @brief Wait until at least count sessions have started. */
     bool WaitForSessions(uint32_t count, DWORD timeoutMs);
 
+    /**
+     * @brief Wait until no queue process is connected any more. Call it before ReleaseAcks if the queue process
+     * has stopped: otherwise held ACKs could still be "sent" to the closed connection and counted.
+     */
+    bool WaitForSessionEnd(DWORD timeoutMs);
+
     /** @brief DATA frames received, duplicates included. */
     uint32_t FrameCount();
     /** @brief The index-th DATA frame in arrival order. */

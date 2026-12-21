@@ -6,7 +6,26 @@
 #include <stdlib.h>
 #include <string.h>
 
-bool ParseQueueProcArgs(int argc, char* argv[], char* queueName, size_t queueNameCapacity, HANDLE* readyPipe)
+/** @brief Parse a handle passed as a plain decimal number; false for NULL text, other characters or the value 0. */
+static bool ParseHandle(const char* text, HANDLE* handle)
+{
+    // _strtoui64 alone would also accept "-5" or leading spaces.
+    if (text == NULL || text[0] < '0' || text[0] > '9')
+    {
+        return false;
+    }
+    char* end = NULL;
+    unsigned long long value = _strtoui64(text, &end, 10);
+    if (*end != '\0' || value == 0)
+    {
+        return false;   // trailing characters or a NULL handle
+    }
+    *handle = (HANDLE)(uintptr_t)value;
+    return true;
+}
+
+bool ParseQueueProcArgs(int argc, char* argv[], char* queueName, size_t queueNameCapacity, HANDLE* readyPipe,
+    HANDLE* stopEvent, HANDLE* parentProcess)
 {
     // argv[0] is the program name, the rest are option/value pairs, so argc must be odd.
     if (argv == NULL || queueName == NULL || readyPipe == NULL || argc < 1 || argc % 2 == 0)
@@ -15,7 +34,9 @@ bool ParseQueueProcArgs(int argc, char* argv[], char* queueName, size_t queueNam
     }
 
     const char* name = NULL;
-    const char* handleText = NULL;
+    const char* pipeText = NULL;
+    const char* stopText = NULL;
+    const char* parentText = NULL;
 
     for (int i = 1; i < argc; i += 2)   // start after argv[0]; argv[i + 1] exists because argc is odd
     {
@@ -23,37 +44,45 @@ bool ParseQueueProcArgs(int argc, char* argv[], char* queueName, size_t queueNam
         {
             name = argv[i + 1];
         }
-        else if (strcmp(argv[i], QUEUE_PROC_ARG_READY_PIPE) == 0 && handleText == NULL)
+        else if (strcmp(argv[i], QUEUE_PROC_ARG_READY_PIPE) == 0 && pipeText == NULL)
         {
-            handleText = argv[i + 1];
+            pipeText = argv[i + 1];
+        }
+        else if (strcmp(argv[i], QUEUE_PROC_ARG_STOP_EVENT) == 0 && stopText == NULL && stopEvent != NULL)
+        {
+            stopText = argv[i + 1];
+        }
+        else if (strcmp(argv[i], QUEUE_PROC_ARG_PARENT_PROCESS) == 0 && parentText == NULL && parentProcess != NULL)
+        {
+            parentText = argv[i + 1];
         }
         else
         {
-            return false;   // unknown or repeated option
+            return false;   // unknown or repeated option, or one the caller did not ask for
         }
     }
 
-    if (!IsValidQueueName(name) || strlen(name) >= queueNameCapacity)
+    HANDLE pipe = NULL;
+    HANDLE stop = NULL;
+    HANDLE parent = NULL;
+    if (!IsValidQueueName(name) || strlen(name) >= queueNameCapacity || !ParseHandle(pipeText, &pipe) ||
+        (stopText != NULL && !ParseHandle(stopText, &stop)) ||
+        (parentText != NULL && !ParseHandle(parentText, &parent)))
     {
         return false;
-    }
-
-    // Accept only a plain decimal number: _strtoui64 alone would also accept "-5" or leading spaces.
-    if (handleText == NULL || handleText[0] < '0' || handleText[0] > '9')
-    {
-        return false;
-    }
-
-    char* endPtr = NULL;
-    unsigned long long handleValue = _strtoui64(handleText, &endPtr, 10);
-    if (*endPtr != '\0' || handleValue == 0)
-    {
-        return false;   // trailing characters or a NULL handle
     }
 
     // Outputs are written only after every check passed.
     strcpy_s(queueName, queueNameCapacity, name);
-    *readyPipe = (HANDLE)(uintptr_t)handleValue;
+    *readyPipe = pipe;
+    if (stopEvent != NULL)
+    {
+        *stopEvent = stop;
+    }
+    if (parentProcess != NULL)
+    {
+        *parentProcess = parent;
+    }
     return true;
 }
 

@@ -354,3 +354,202 @@ TEST(TcpListenerCloseUnblocksPendingAccept)
     ASSERT_TRUE(!listener.Accept(NULL));
     return true;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Step 6: time limits, cancel event and the event mode of TcpListener
+// ---------------------------------------------------------------------------------------------
+
+/** @brief Address that never answers (TEST-NET-1, reserved for documentation). */
+#define SILENT_HOST "192.0.2.1"
+
+/** @brief Connect a client and accept it: two ends of one loopback connection. */
+static bool ConnectPair(TcpConnection* client, TcpConnection* server)
+{
+    TcpListener listener;
+    return listener.Listen(0) && client->Connect("127.0.0.1", listener.GetPort()) && listener.Accept(server);
+}
+
+/** @brief Thread entry: set the event after 200 ms. */
+static DWORD WINAPI CancelLater(LPVOID parameter)
+{
+    Sleep(200);
+    return static_cast<Event*>(parameter)->Set() ? 0 : 1;
+}
+
+TEST(TcpConnectionTimeoutEndsReceive)
+{
+    SocketInit sockets;
+    TcpConnection client;
+    TcpConnection server;
+    ASSERT_TRUE(ConnectPair(&client, &server));
+
+    uint8_t bytes[4] = { 1, 2, 3, 4 };
+    uint8_t received[4] = {};
+    ASSERT_TRUE(server.SetTimeout(300));
+    ASSERT_TRUE(client.SendAll(bytes, 2));   // a part of the data does not extend the limit
+    ULONGLONG start = GetTickCount64();
+    ASSERT_TRUE(!server.RecvAll(received, 4));
+    ULONGLONG elapsed = GetTickCount64() - start;
+    ASSERT_TRUE(elapsed >= 250 && elapsed < 1500);
+    ASSERT_TRUE(!server.RecvAll(received, 1));   // the time is used up for later calls too
+
+    // INFINITE removes the limit: a late message still arrives on the idle connection.
+    ASSERT_TRUE(server.SetTimeout(INFINITE));
+    ASSERT_TRUE(client.SendAll(bytes, 4));
+    ASSERT_TRUE(server.RecvAll(received, 4));
+    ASSERT_EQ(memcmp(received, bytes, 4), 0);
+    return true;
+}
+
+TEST(TcpConnectionCancelEndsBlockedReceiveAndSend)
+{
+    SocketInit sockets;
+    {
+        TcpConnection client;
+        TcpConnection server;
+        ASSERT_TRUE(ConnectPair(&client, &server));
+        Event cancel(true, false);
+        ASSERT_TRUE(server.SetCancelEvent(cancel.Handle()));
+        Thread thread;
+        ASSERT_TRUE(thread.Start(CancelLater, &cancel));
+        uint8_t byte = 0;
+        ULONGLONG start = GetTickCount64();
+        bool ok = server.RecvAll(&byte, 1);
+        ULONGLONG elapsed = GetTickCount64() - start;
+        ASSERT_EQ(thread.Join(), 0u);
+        ASSERT_TRUE(!ok);
+        ASSERT_TRUE(elapsed >= 150 && elapsed < 1500);
+        ASSERT_TRUE(client.SendAll(&byte, 1));
+        ASSERT_TRUE(!server.RecvAll(&byte, 1));   // data that is already waiting does not hide the stop signal
+    }
+    {
+        TcpConnection client;
+        TcpConnection server;
+        ASSERT_TRUE(ConnectPair(&client, &server));
+        Event cancel(true, false);
+        ASSERT_TRUE(server.SetCancelEvent(cancel.Handle()));
+        Thread thread;
+        ASSERT_TRUE(thread.Start(CancelLater, &cancel));
+        // The client never reads, so the socket buffers fill up and the send blocks.
+        static uint8_t block[1024 * 1024];
+        ULONGLONG start = GetTickCount64();
+        bool ok = true;
+        for (int i = 0; ok && i < 1000; ++i)
+        {
+            ok = server.SendAll(block, sizeof(block));
+        }
+        ULONGLONG elapsed = GetTickCount64() - start;
+        ASSERT_EQ(thread.Join(), 0u);
+        ASSERT_TRUE(!ok);
+        ASSERT_TRUE(elapsed >= 150 && elapsed < 1500);
+    }
+    return true;
+}
+
+TEST(TcpConnectionLimitedConnect)
+{
+    SocketInit sockets;
+    TcpListener listener;
+    ASSERT_TRUE(listener.Listen(0));
+
+    // Host names and addresses work with a limit, and the connection is an ordinary blocking one afterwards.
+    const char* hosts[] = { "127.0.0.1", "localhost" };
+    for (int i = 0; i < 2; ++i)
+    {
+        TcpConnection client;
+        TcpConnection server;
+        ASSERT_TRUE(client.SetTimeout(5000));
+        ASSERT_TRUE(client.Connect(hosts[i], listener.GetPort()));
+        ASSERT_TRUE(client.SetTimeout(INFINITE));
+        ASSERT_TRUE(listener.Accept(&server));
+        uint8_t byte = 7;
+        ASSERT_TRUE(server.SendAll(&byte, 1));
+        byte = 0;
+        ASSERT_TRUE(client.RecvAll(&byte, 1));
+        ASSERT_EQ(byte, 7);
+    }
+
+    uint16_t freePort = listener.GetPort();
+    listener.Close();
+    TcpConnection refused;
+    ASSERT_TRUE(refused.SetTimeout(10000));
+    ASSERT_TRUE(!refused.Connect("127.0.0.1", freePort));
+
+    // A host that does not answer: the connect ends at the time limit, or at once when it is cancelled.
+    TcpConnection silent;
+    ASSERT_TRUE(silent.SetTimeout(400));
+    ULONGLONG start = GetTickCount64();
+    ASSERT_TRUE(!silent.Connect(SILENT_HOST, 6000));
+    ASSERT_TRUE(GetTickCount64() - start < 1500);
+
+    Event cancel(true, false);
+    Thread thread;
+    ASSERT_TRUE(silent.SetTimeout(INFINITE));
+    ASSERT_TRUE(silent.SetCancelEvent(cancel.Handle()));
+    ASSERT_TRUE(thread.Start(CancelLater, &cancel));
+    start = GetTickCount64();
+    bool connected = silent.Connect(SILENT_HOST, 6000);
+    ULONGLONG elapsed = GetTickCount64() - start;
+    ASSERT_EQ(thread.Join(), 0u);
+    ASSERT_TRUE(!connected);
+    ASSERT_TRUE(elapsed < 1500);
+
+    // The name query is cancellable too ("invalid" is a reserved top-level domain).
+    start = GetTickCount64();
+    ASSERT_TRUE(!silent.Connect("no-such-host.invalid", 6000));   // the event is still set
+    ASSERT_TRUE(GetTickCount64() - start < 1500);
+    return true;
+}
+
+TEST(TcpListenerTryAcceptReturnsBlockingSockets)
+{
+    SocketInit sockets;
+    TcpListener listener;
+    TcpConnection none;
+    ASSERT_TRUE(listener.AcceptEvent() == NULL);               // not listening
+    ASSERT_EQ(listener.TryAccept(&none), ACCEPT_FAILED);
+    ASSERT_TRUE(listener.Listen(0));
+    ASSERT_EQ(listener.TryAccept(&none), ACCEPT_FAILED);       // not in event mode
+    HANDLE accepted = listener.AcceptEvent();
+    ASSERT_TRUE(accepted != NULL);
+    ASSERT_TRUE(listener.AcceptEvent() == accepted);
+    ASSERT_EQ(listener.TryAccept(&none), ACCEPT_NONE);
+    ASSERT_EQ(WaitForSingleObject(accepted, 50), (DWORD)WAIT_TIMEOUT);
+
+    // Three connections waiting at once: one wake-up and one TryAccept each, none is lost.
+    TcpConnection clients[3];
+    TcpConnection servers[3];
+    for (int i = 0; i < 3; ++i)
+    {
+        ASSERT_TRUE(clients[i].Connect("127.0.0.1", listener.GetPort()));
+    }
+    for (int i = 0; i < 3; ++i)
+    {
+        ASSERT_EQ(WaitForSingleObject(accepted, 2000), (DWORD)WAIT_OBJECT_0);
+        ASSERT_EQ(listener.TryAccept(&servers[i]), ACCEPT_OK);
+    }
+    ASSERT_EQ(listener.TryAccept(&none), ACCEPT_NONE);
+
+    // A socket that was still non-blocking would fail at once with WSAEWOULDBLOCK instead of waiting.
+    uint8_t byte = 9;
+    struct Receiver
+    {
+        TcpConnection* connection;
+        bool ok;
+        static DWORD WINAPI Main(LPVOID parameter)
+        {
+            Receiver* receiver = static_cast<Receiver*>(parameter);
+            uint8_t received = 0;
+            receiver->ok = receiver->connection->RecvAll(&received, 1) && received == 9;
+            return 0;
+        }
+    } receiver = { &servers[0], false };
+    Thread receiving;
+    ASSERT_TRUE(receiving.Start(Receiver::Main, &receiver));
+    Sleep(150);   // the receive starts before there is any data
+    bool sent = clients[0].SendAll(&byte, 1);
+    ASSERT_EQ(receiving.Join(), 0u);
+    ASSERT_TRUE(sent);
+    ASSERT_TRUE(receiver.ok);
+    return true;
+}

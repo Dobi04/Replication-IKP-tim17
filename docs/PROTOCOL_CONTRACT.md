@@ -88,6 +88,27 @@ The `QueueProc` process listens on port `0`, so the operating system assigns an 
 
 **PROPOSAL — AWAITING APPROVAL.**
 
+### 5.1 Command Line and Stop Signals (Step 6)
+
+**PROPOSAL (Step 6) — AWAITING APPROVAL BY B.**
+
+`<QueueProc.exe> --queue <name> --ready-pipe <handle> [--stop-event <handle>] [--parent-process <handle>]`
+
+| Option | Required | Value |
+|---|---|---|
+| `--queue` | yes | Queue name (Section 13.1) |
+| `--ready-pipe` | yes | Write end of the anonymous pipe for the port |
+| `--stop-event` | no | Manual-reset event with `SYNCHRONIZE` access. Set = shut down gracefully |
+| `--parent-process` | no | Handle to the master process with `SYNCHRONIZE` access. Signaled = the master has exited, for any reason |
+
+- Handles are plain decimal numbers. The options may come in any order, each at most once.
+- The child inherits only the handles named on the command line (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), so no socket or other handle of the master leaks into it. The child owns its copies and closes them.
+- Both new options are optional. `CopyMaster` and `Copy-QueueProc` can keep the old form and the old call `ParseQueueProcArgs(argc, argv, name, size, &pipe)`; that call refuses the new options as unknown, because it has no place to return the handles.
+- `Original-QueueProc` stops gracefully when the stop event is set, when the master process exits, or on Ctrl+C, Ctrl+Break or closing the console. The processes share one console, so several of these signals can arrive together; only the first one has an effect.
+- Order in `Original-QueueProc`: stop accepting devices, end the device connections, send the pending messages for at most 2 s while the Copy connection is up, then close the Copy connection. `Copy-QueueProc` sees a closed connection, at any point and also in the middle of a `RESPONSE` transfer, and must be ready for the next one. Messages without an `ACK` are sent again after the next start (Section 13.4).
+- `OriginalMaster` sets the stop events of all its queue processes and waits for them together, at most 4 s after its own stop signal. It terminates only a process that has not exited by then. Exit code 0 means a graceful stop.
+- A new queue process may be started while an earlier one of the same queue is still shutting down (its master was killed). `Original-QueueProc` then waits up to 3.5 s for the log file before it reports its port.
+
 ## 6. Constants
 
 | Constant | Value |
@@ -214,6 +235,7 @@ A master answers every request it can read with exactly one frame and then close
 | Wrong message type, body shorter than 128 B, or a name that breaks Section 13.1 | `ERROR_MSG(ERR_BAD_FRAME)` |
 | Queue process cannot be started or does not report its port in time | `ERROR_MSG(ERR_QUEUE_LAUNCH_FAILED)` |
 | Frame that cannot be read (bad header, body larger than the expected 128 B, closed connection) | No reply; the connection is closed |
+| No complete request in time (Section 13.6), or the master is shutting down | No reply; the connection is closed |
 
 The master checks the name itself; it does not rely on the client having checked it.
 
@@ -272,6 +294,24 @@ After the handshake the device may send two kinds of frames; any other frame get
 - If the device does not take a packet within 2 s, it is dropped from the transfer and the remaining packets are discarded, so it cannot stop replication. If it reads on later, it gets `ERROR_MSG(ERR_UNKNOWN)` and the connection is closed.
 - `ClientLib.GetMessages` validates each packet (Section 7) and returns either all messages or `false` with the empty output (Section 11), never a part of them.
 
+### 13.6 Time Limits (Step 6)
+
+**PROPOSAL (Step 6) — AWAITING APPROVAL BY B.**
+
+Connecting and the short request/reply exchanges have a time limit. These are local settings of the programs, not protocol constants:
+
+| Who | Step | Limit |
+|---|---|---:|
+| `OriginalMaster` | Receiving the complete request of a client; sending the reply | 5000 ms each |
+| `ClientLib` | One TCP connect (to the master, to the queue process) | 5000 ms |
+| `ClientLib` | `CONNECT_REPLY` or `ERROR_MSG` from the master | 12000 ms |
+| `ClientLib` | Reply of the queue process to `CONNECT` | 5000 ms |
+| `Original-QueueProc` | One TCP connect (to `CopyMaster`, to `Copy-QueueProc`) | 5000 ms |
+| `Original-QueueProc` | `PAIR_HELLO_REPLY` or `ERROR_MSG` from `CopyMaster`, then it pairs again | 8000 ms |
+
+- A master may need up to `QUEUE_PROC_READY_TIMEOUT_MS` (5000 ms) to start a queue process, so the limits for its reply are longer than that. `CopyMaster` must therefore answer `PAIR_HELLO` within 8 s.
+- An established connection that is idle has **no** limit: a device may be silent for a long time, and so may the connection between the queue processes. Only the waits for `ACK` and `RESPONSE` are limited (Section 13.4).
+
 ## Approvals
 
 | Decision | A | B | Date |
@@ -281,4 +321,5 @@ After the handshake the device may send two kinds of frames; any other frame get
 | Integrity-batch marker and ordering | [x] | [x] | A: 2026-12-12, B: 2026-12-19 |
 | Log format and tail-truncation rule | [x] | [x] | A: 2026-12-12, B: 2026-12-19 |
 | Queue names, CONNECT errors, host selection, direct connection (Section 13) | [x] | [x] | A: 2026-12-12, B: 2026-12-19 |
-| Freeze date | [ ] | [ ] | |
+| Stop signals, shutdown and time limits (Sections 5.1 and 13.6) | [x] | [ ] | A: 2026-12-21 |
+| Freeze date | [x] | [ ] | A: 2026-12-21 |

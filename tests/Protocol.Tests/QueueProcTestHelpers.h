@@ -4,6 +4,7 @@
 
 #include "Common/Protocol.h"
 #include "Net/TcpConnection.h"
+#include "../../src/apps/OriginalMaster/ProcessLauncher.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -63,10 +64,12 @@ uint32_t LeftoverDataDirCount();
 struct QueueProcGuard
 {
     uint32_t processId;
+    HANDLE process;     // owned, NULL when nothing runs
+    HANDLE stopEvent;   // owned
 
-    QueueProcGuard() : processId(0) {}
+    QueueProcGuard() : processId(0), process(NULL), stopEvent(NULL) {}
     ~QueueProcGuard() { Terminate(); }
-    /** @brief Terminate the process now (and wait until it has exited). */
+    /** @brief Terminate the process now (and wait until it has exited): a crash, not a graceful stop. */
     void Terminate();
     QueueProcGuard(const QueueProcGuard&) = delete;
     QueueProcGuard& operator=(const QueueProcGuard&) = delete;
@@ -74,6 +77,22 @@ struct QueueProcGuard
 
 /** @brief Start OriginalQueueProc.exe for queueName the same way OriginalMaster does. */
 bool StartQueueProc(const char* queueName, QueueProcGuard* guard, uint16_t* port);
+
+/**
+ * @brief Send one request frame with a QueueNameBody to OriginalMaster and read the reply frame.
+ * @return false if the master cannot be reached or closes the connection without a reply.
+ */
+bool RequestFromMaster(uint8_t type, const char* queueName, FrameHeader* reply, uint8_t* replyBody,
+    uint32_t capacity);
+
+/** @brief Send CONNECT to OriginalMaster and return the port from CONNECT_REPLY. */
+bool RequestPort(const char* queueName, uint16_t* port);
+
+/** @brief Wait until OriginalMaster.exe listens on its port. */
+bool WaitForMaster();
+
+/** @brief Send GET_MESSAGES the way ClientLib does. */
+bool SendGetMessages(TcpConnection* device);
 
 /** @brief Send one DEVICE_DATA frame, the way ClientLib.SendMessage does. */
 bool SendDeviceData(TcpConnection* device, uint32_t deviceNumber, uint32_t sequence);
