@@ -321,4 +321,5 @@ Connecting and the short request/reply exchanges have a time limit. These are lo
 | Integrity-batch marker and ordering | [x] | [x] | A: 2026-12-12, B: 2026-12-19 |
 | Log format and tail-truncation rule | [x] | [x] | A: 2026-12-12, B: 2026-12-19 |
 | Queue names, CONNECT errors, host selection, direct connection (Section 13) | [x] | [x] | A: 2026-12-12, B: 2026-12-19 |
+| Stop signals, shutdown and time limits (Sections 5.1 and 13.6) | [ ] | [ ] | |
 | Freeze date | [ ] | [ ] | |

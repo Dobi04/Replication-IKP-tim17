@@ -1,8 +1,9 @@
 # Step 6 - Repository Status (Member A: graceful shutdown, time limits, leak checks)
 
-Status date: 2026-12-18
-Branch: `a/step-6-graceful-shutdown` (based on `a/step-5-integrity-update` at `da15cc5`; PR #11 is not merged yet)
-State: all changes are uncommitted in the working tree; Member A reviews and commits them by hand.
+Status date: 2026-12-21
+Branch: `a/step-6-graceful-shutdown` (PR #11 is merged; `development` with PR #12 is merged into this branch)
+State: committed and pushed; PR #13 to `development` is open and in review. The build and test results in
+Sections 6 and 7 are from 2026-12-18, before `development` was merged.
 
 ## 1. Scope
 
