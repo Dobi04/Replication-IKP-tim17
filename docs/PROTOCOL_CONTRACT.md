@@ -1,6 +1,6 @@
 # PROTOCOL CONTRACT — Replication IKP Team 17
 
-Status: draft pending freeze
+Status: frozen (2026-12-21, approved by A and B)
 Members: A and B
 Protocol: version 1
 
@@ -89,8 +89,6 @@ The `QueueProc` process listens on port `0`, so the operating system assigns an 
 **PROPOSAL — AWAITING APPROVAL.**
 
 ### 5.1 Command Line and Stop Signals (Step 6)
-
-**PROPOSAL (Step 6) — AWAITING APPROVAL BY B.**
 
 `<QueueProc.exe> --queue <name> --ready-pipe <handle> [--stop-event <handle>] [--parent-process <handle>]`
 
@@ -296,8 +294,6 @@ After the handshake the device may send two kinds of frames; any other frame get
 
 ### 13.6 Time Limits (Step 6)
 
-**PROPOSAL (Step 6) — AWAITING APPROVAL BY B.**
-
 Connecting and the short request/reply exchanges have a time limit. These are local settings of the programs, not protocol constants:
 
 | Who | Step | Limit |
@@ -321,5 +317,5 @@ Connecting and the short request/reply exchanges have a time limit. These are lo
 | Integrity-batch marker and ordering | [x] | [x] | A: 2026-12-12, B: 2026-12-19 |
 | Log format and tail-truncation rule | [x] | [x] | A: 2026-12-12, B: 2026-12-19 |
 | Queue names, CONNECT errors, host selection, direct connection (Section 13) | [x] | [x] | A: 2026-12-12, B: 2026-12-19 |
-| Stop signals, shutdown and time limits (Sections 5.1 and 13.6) | [x] | [ ] | A: 2026-12-21 |
-| Freeze date | [x] | [ ] | A: 2026-12-21 |
+| Stop signals, shutdown and time limits (Sections 5.1 and 13.6) | [x] | [x] | A: 2026-12-21, B: 2026-12-21 |
+| Freeze date | [x] | [x] | A: 2026-12-21, B: 2026-12-21 |
