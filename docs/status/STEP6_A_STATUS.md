@@ -3,7 +3,7 @@
 Status date: 2026-12-21
 Branch: `a/step-6-graceful-shutdown` (PR #11 is merged; `development` with PR #12 is merged into this branch)
 State: committed and pushed; PR #13 to `development` is open and in review. The build and test results in
-Sections 6 and 7 are from 2026-12-18, before `development` was merged.
+Sections 6 and 7 are from 2026-12-21, after `development` was merged.
 
 ## 1. Scope
 
@@ -126,25 +126,33 @@ No approval box was changed.
 "/c/Program Files/Microsoft Visual Studio/18/MSBuild/Current/Bin/MSBuild.exe" Replication.sln -t:Rebuild -p:Configuration=Debug -p:Platform=x64 -m
 ```
 
-Full rebuild, x64 Debug and x64 Release: **0 errors, 0 warnings** each. The tests were run in Debug only.
+The same command was run with `-p:Configuration=Release`. Full rebuild on 2026-12-21, x64 Debug and x64 Release:
+**0 errors, 0 warnings** each.
 
 ## 7. Tests
 
-`bin\x64\Debug\Protocol.Tests.exe`, after checking that no Original process was running: **127 PASS, 0 FAIL**, exit code 0,
-in 3 consecutive runs (166 s each). 127 = 96 from Steps 1-5 + 31 new. `DataStructures.Tests.exe`: 33 PASS, 0 FAIL.
-`Storage.Tests.exe`: 19 PASS, 0 FAIL (one run each). Afterwards no Original process was running and no `%TEMP%\ikp17-*`
-folder was left.
+Run on 2026-12-21, once per configuration, from `bin\x64\Debug` and `bin\x64\Release`, after checking that no Original
+process was running:
 
-| Measured in the 3 runs | Value |
-|---|---|
-| Shutdown without pending messages (master alone, 10 or 100 idle devices, silent Copy, unreachable Copy) | at most 47 ms |
-| Shutdown with ACKs released 500 ms after the signal | 531 to 547 ms |
-| Shutdown with ACKs that never come (2 s drain) | 2000 to 2047 ms |
-| Shutdown with a launch in progress | 1015 to 1016 ms |
-| Shutdown with a queue process that ignores every signal | 4015 to 4032 ms |
-| Queue process, 400 device cycles after a warm-up of 100 | 89 handles before and after; private bytes unchanged |
-| Master, the same cycles | 72 handles before and after; private bytes unchanged |
-| Queue process, 20 Copy reconnects after a warm-up of 5 | 95 handles before and after; private bytes +0 to +4 KB |
+| Test program | x64 Debug | x64 Release |
+|---|---|---|
+| `Protocol.Tests.exe` | **129 PASS, 0 FAIL** (167 s) | **129 PASS, 0 FAIL** (166 s) |
+| `DataStructures.Tests.exe` | 33 PASS, 0 FAIL | 33 PASS, 0 FAIL |
+| `Storage.Tests.exe` | 19 PASS, 0 FAIL | 19 PASS, 0 FAIL |
+
+All six runs ended with exit code 0. 129 = 96 from Steps 1-5 + 31 new in Step 6 + 2 `CopyMaster` tests merged from
+`development`. Afterwards no Original or Copy process was running and no `%TEMP%\ikp17-*` folder was left.
+
+| Measured | Debug | Release |
+|---|---|---|
+| Shutdown without pending messages (master alone, 10 or 100 idle devices, silent Copy, unreachable Copy) | at most 16 ms | at most 16 ms |
+| Shutdown with ACKs released 500 ms after the signal | 531 ms | 516 ms |
+| Shutdown with ACKs that never come (2 s drain) | 2000 to 2015 ms | 2000 ms |
+| Shutdown with a launch in progress | 1000 ms | 1015 ms |
+| Shutdown with a queue process that ignores every signal | 4016 ms | 4000 ms |
+| Queue process, 400 device cycles after a warm-up of 100 | 89 handles before and after; private bytes unchanged | same |
+| Master, the same cycles | 72 handles before and after; private bytes unchanged | same |
+| Queue process, 20 Copy reconnects after a warm-up of 5 | 95 handles before and after; private bytes +4 KB | same |
 
 ### 7.1 New Tests
 
@@ -190,6 +198,8 @@ got `WaitForSessionEnd`; the test output is unbuffered. No other test was change
 
 ### 7.3 Checks with the Feature Disabled
 
+Done on 2026-12-18; not repeated after the merge.
+
 Each change was made in the source, built, run with the 18 process tests it can affect, and reverted.
 
 | Change | Failing tests |
@@ -206,6 +216,8 @@ Each change was made in the source, built, run with the 18 process tests it can 
 | Master without request time limit | `OriginalMasterDropsSilentClientButNotIdleDevice` |
 
 ### 7.4 Manual Checks
+
+Done on 2026-12-18; not repeated after the merge.
 
 | Check | Result |
 |---|---|
