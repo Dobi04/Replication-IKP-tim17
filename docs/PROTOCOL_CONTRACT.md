@@ -276,9 +276,9 @@ After the handshake the device may send two kinds of frames; any other frame get
 
 | Decision | A | B | Date |
 |---|---|---|---|
-| Frame and message-type contract | [x] | [ ] | A: 2026-12-12 |
-| Control-message body format | [x] | [ ] | A: 2026-12-12 |
-| Integrity-batch marker and ordering | [x] | [ ] | A: 2026-12-12 |
-| Log format and tail-truncation rule | [x] | [ ] | A: 2026-12-12 |
-| Queue names, CONNECT errors, host selection, direct connection (Section 13) | [x] | [ ] | A: 2026-12-12 |
+| Frame and message-type contract | [x] | [x] | A: 2026-12-12, B: 2026-12-19 |
+| Control-message body format | [x] | [x] | A: 2026-12-12, B: 2026-12-19 |
+| Integrity-batch marker and ordering | [x] | [x] | A: 2026-12-12, B: 2026-12-19 |
+| Log format and tail-truncation rule | [x] | [x] | A: 2026-12-12, B: 2026-12-19 |
+| Queue names, CONNECT errors, host selection, direct connection (Section 13) | [x] | [x] | A: 2026-12-12, B: 2026-12-19 |
 | Freeze date | [ ] | [ ] | |
