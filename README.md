@@ -1,6 +1,10 @@
 # Replication - IKP Project 17
 
-Replication is a skeleton Visual Studio solution for an original and copy master replication system.
+Replication is a skeleton Visual Studio solution for a replication system with Original and Copy master processes.
+
+## Naming
+
+Copy (called "Kopija" in the Serbian assignment) is the copy-side node.
 
 ## Projects
 
@@ -10,9 +14,9 @@ Replication is a skeleton Visual Studio solution for an original and copy master
 - **Storage**: Append-only logging and log indexing.
 - **ClientLib**: Public client interface for queue operations.
 - **OriginalMaster**: Original-side master process listening on port 5000.
-- **KopijaMaster**: Copy-side master process listening on port 6000.
+- **CopyMaster**: Copy-side master process listening on port 6000.
 - **OriginalQueueProc**: Original-side queue processing executable.
-- **KopijaQueueProc**: Copy-side queue processing executable.
+- **CopyQueueProc**: Copy-side queue processing executable.
 - **DeviceSimulator**: Command-line simulated device application.
 - **DataStructures.Tests**: Data structure test skeletons.
 - **Protocol.Tests**: Protocol and byte-order test skeletons.

@@ -48,10 +48,60 @@
       <ItemGroup>
     <ClCompile Include="FrameTests.cpp" />
     <ClCompile Include="ByteOrderTests.cpp" />
+    <ClCompile Include="TcpFrameTests.cpp" />
+    <ClCompile Include="SyncTests.cpp" />
+    <ClCompile Include="OriginalQueueProcTests.cpp" />
+    <ClCompile Include="LocalLogTests.cpp" />
+    <ClCompile Include="OriginalQueueProcReliabilityTests.cpp" />
+    <ClCompile Include="IntegrityUpdateTests.cpp" />
+    <ClCompile Include="OriginalMasterTests.cpp" />
+    <ClCompile Include="ShutdownTests.cpp" />
+    <ClCompile Include="TestChild.cpp" />
+    <ClInclude Include="TestChild.h" />
+    <ClCompile Include="CopyMasterTests.cpp" />
+    <ClCompile Include="ProcessTestHelpers.cpp" />
+    <ClInclude Include="ProcessTestHelpers.h" />
+    <ClCompile Include="QueueProcTestHelpers.cpp" />
+    <ClInclude Include="QueueProcTestHelpers.h" />
+    <ClCompile Include="FakeCopy.cpp" />
+    <ClInclude Include="FakeCopy.h" />
+    <ClCompile Include="..\..\src\apps\OriginalQueueProc\PendingQueue.cpp" />
+    <ClCompile Include="..\..\src\apps\OriginalQueueProc\LocalLog.cpp" />
+    <ClCompile Include="..\..\src\apps\OriginalQueueProc\IntegrityUpdate.cpp" />
+    <ClCompile Include="..\..\src\apps\OriginalMaster\QueueRegistry.cpp" />
+    <ClCompile Include="..\..\src\apps\OriginalMaster\ProcessLauncher.cpp" />
     <ClCompile Include="main.cpp" />
     <ClInclude Include="..\TestFramework.h" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\lib\ClientLib\ClientLib.vcxproj">
+      <Project>{55555555-5555-5555-5555-555555555555}</Project>
+      <LinkLibraryDependencies>true</LinkLibraryDependencies>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\apps\OriginalMaster\OriginalMaster.vcxproj">
+      <Project>{66666666-6666-6666-6666-666666666666}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\apps\OriginalQueueProc\OriginalQueueProc.vcxproj">
+      <Project>{88888888-8888-8888-8888-888888888888}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\apps\CopyMaster\CopyMaster.vcxproj">
+      <Project>{77777777-7777-7777-7777-777777777777}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\apps\CopyQueueProc\CopyQueueProc.vcxproj">
+      <Project>{99999999-9999-9999-9999-999999999999}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\lib\Net\Net.vcxproj">
+      <Project>{33333333-3333-3333-3333-333333333333}</Project>
+      <LinkLibraryDependencies>true</LinkLibraryDependencies>
+    </ProjectReference>
     <ProjectReference Include="..\..\src\lib\Common\Common.vcxproj">
       <Project>{11111111-1111-1111-1111-111111111111}</Project>
       <LinkLibraryDependencies>true</LinkLibraryDependencies>

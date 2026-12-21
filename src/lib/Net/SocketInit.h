@@ -6,12 +6,14 @@
 class SocketInit
 {
 public:
-    /** @brief Initialize Winsock. */
+    /** @brief Initialize Winsock; the object owns the successful startup reference. */
     SocketInit();
-    /** @brief Clean up Winsock resources. */
+    /** @brief Release the successful startup reference; no status is returned. */
     ~SocketInit();
-    /** @brief Return whether initialization succeeded. */
+    /** @brief Return whether initialization succeeded; no resources are transferred. */
     bool IsInitialized() const;
+    SocketInit(const SocketInit&) = delete;
+    SocketInit& operator=(const SocketInit&) = delete;
 private:
     bool initialized;
 };

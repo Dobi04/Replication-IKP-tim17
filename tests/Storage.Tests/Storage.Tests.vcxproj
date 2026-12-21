@@ -50,6 +50,8 @@
     <ClCompile Include="LogIndexTests.cpp" />
     <ClCompile Include="main.cpp" />
     <ClInclude Include="..\TestFramework.h" />
+    <ClInclude Include="..\AllocationCounter.h" />
+    <ClInclude Include="StorageTestHelpers.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\lib\Storage\Storage.vcxproj">

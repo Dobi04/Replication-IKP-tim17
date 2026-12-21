@@ -16,8 +16,13 @@
     <ClCompile Include="AckThread.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="PendingQueue.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="PendingQueue.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="QueueProcContext.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="CopyLink.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="CopyLink.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="IntegrityUpdate.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="IntegrityUpdate.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="GetMessagesRelay.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="GetMessagesRelay.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="LocalLog.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="LocalLog.cpp"><Filter>Source Files</Filter></ClCompile>
   </ItemGroup>

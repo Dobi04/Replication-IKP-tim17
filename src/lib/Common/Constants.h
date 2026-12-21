@@ -5,7 +5,7 @@
 /** @brief Port on which the original master listens. */
 #define ORIGINAL_MASTER_PORT 5000
 /** @brief Port on which the copy master listens. */
-#define KOPIJA_MASTER_PORT 6000
+#define COPY_MASTER_PORT 6000
 /** @brief Protocol format version. */
 #define PROTOCOL_VERSION 1
 /** @brief Maximum size of one protocol frame body, in bytes. */
@@ -22,3 +22,17 @@
 #define ACK_BODY_SIZE 8
 /** @brief Serialized size of FrameHeader. */
 #define FRAME_HEADER_SIZE 6
+/** @brief Maximum length of a queue name including the terminating zero. */
+#define QUEUE_NAME_MAX 128
+/** @brief Serialized size of QueueNameBody (CONNECT and PAIR_HELLO). */
+#define CONNECT_BODY_SIZE QUEUE_NAME_MAX
+/** @brief Serialized size of PortBody (CONNECT_REPLY and PAIR_HELLO_REPLY). */
+#define CONNECT_REPLY_BODY_SIZE 2
+/** @brief Serialized size of ResponseHeader (the DataBody records follow it). */
+#define RESPONSE_HEADER_SIZE 3
+/** @brief Serialized size of ErrorBody. */
+#define ERROR_BODY_SIZE 2
+/** @brief How long a master waits for a launched queue process to report its port. */
+#define QUEUE_PROC_READY_TIMEOUT_MS 5000
+/** @brief Pause before a device repeats CONNECT after receiving BUSY. */
+#define BUSY_RETRY_DELAY_MS 200
