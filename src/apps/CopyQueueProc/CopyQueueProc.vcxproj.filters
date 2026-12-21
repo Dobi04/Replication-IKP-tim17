@@ -12,5 +12,6 @@
     <ClCompile Include="WriterThread.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="IntegrityResponder.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="IntegrityResponder.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="CopyQueueProcContext.h"><Filter>Header Files</Filter></ClInclude>
   </ItemGroup>
 </Project>
