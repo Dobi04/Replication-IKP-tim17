@@ -22,16 +22,16 @@ The maximum body length is 1 MiB (`1048576` B). A frame whose body length exceed
 
 | Type | Numeric value | Direction | When sent |
 |---|---:|---|---|
-| CONNECT | 1 | Device/ClientLib -> OriginalMaster | Request to connect to a queue name |
-| CONNECT_REPLY | 2 | OriginalMaster -> ClientLib | Master has prepared Original-QueueProc and returns its port |
-| BUSY | 3 | Awaiting decision by A and B: Original-QueueProc or OriginalMaster -> ClientLib | The queue is not ready for devices during the integrity update |
+| CONNECT | 1 | Device/ClientLib -> OriginalMaster; ClientLib -> Original-QueueProc (Section 13.5) | Request to connect to a queue name; to the queue process as the first frame of the device connection |
+| CONNECT_REPLY | 2 | OriginalMaster -> ClientLib; Original-QueueProc -> ClientLib (Section 13.5) | Master has prepared Original-QueueProc and returns its port; the queue process confirms the handshake |
+| BUSY | 3 | Original-QueueProc -> ClientLib (Section 13.5) | The queue is not ready for devices during the integrity update |
 | PAIR_HELLO | 4 | Original-QueueProc -> CopyMaster | Pairing the processes for the same queue |
 | PAIR_HELLO_REPLY | 5 | CopyMaster -> Original-QueueProc | CopyMaster returns the ready Copy-QueueProc port |
 | DEVICE_DATA | 6 | Device/ClientLib -> Original-QueueProc | Measurement before the initial `messageId` assignment |
 | DATA | 7 | Original-QueueProc -> Copy-QueueProc | Transfer of a message awaiting acknowledgement to Copy |
 | ACK | 8 | Copy-QueueProc -> Original-QueueProc | A durably written message or previously durably written duplicate |
-| GET_MESSAGES | 9 | Original-QueueProc -> Copy-QueueProc | Integrity update when Original starts |
-| RESPONSE | 10 | Copy-QueueProc -> Original-QueueProc | One batch of messages from the integrity update |
+| GET_MESSAGES | 9 | Original-QueueProc -> Copy-QueueProc; ClientLib -> Original-QueueProc (Section 13.5) | Integrity update when Original starts; a device's `GetMessages` |
+| RESPONSE | 10 | Copy-QueueProc -> Original-QueueProc; Original-QueueProc -> ClientLib, relayed unchanged (Section 13.5) | One packet of stored messages (Section 7) |
 | ERROR_MSG | 11 | Receiver -> sender | On a protocol or operational error |
 
 ## 3. Message Bodies
@@ -53,14 +53,14 @@ Total: 24 B.
 | Type | Format in `Protocol.h` | Notes |
 |---|---|---|
 | ACK | `AckBody`: `messageId uint64` (8 B) | Body and size are defined in `Protocol.h` |
-| CONNECT | `QueueNameBody`: exactly 128 B; the queue name is zero-padded and must end with a null byte, so it can be at most 127 bytes long | Body is defined in `Protocol.h`; contract approval is pending; allowed names and error replies are in Section 13 |
-| CONNECT_REPLY | `PortBody`: `port uint16` big-endian (2 B); no status field | Body is defined in `Protocol.h`; errors are proposed to use `ERROR_MSG`, pending confirmation in Section 12 |
-| BUSY | Empty body, length 0 | Type is defined in `Protocol.h`; sender is awaiting a decision by A and B |
-| PAIR_HELLO | `QueueNameBody`: exactly 128 B; the queue name is zero-padded and must end with a null byte, so it can be at most 127 bytes long | Body is defined in `Protocol.h`; contract approval is pending; allowed names and error replies are in Section 13 |
-| PAIR_HELLO_REPLY | `PortBody`: `port uint16` big-endian (2 B); no status field | Body is defined in `Protocol.h`; contract approval is pending |
+| CONNECT | `QueueNameBody`: exactly 128 B; the queue name is zero-padded and must end with a null byte, so it can be at most 127 bytes long | Body is defined in `Protocol.h`; allowed names and error replies are in Section 13 |
+| CONNECT_REPLY | `PortBody`: `port uint16` big-endian (2 B); no status field | Body is defined in `Protocol.h`; errors are reported with `ERROR_MSG` (Section 13.2) |
+| BUSY | Empty body, length 0 | Type is defined in `Protocol.h`; sent only by `Original-QueueProc` (Section 13.5) |
+| PAIR_HELLO | `QueueNameBody`: exactly 128 B; the queue name is zero-padded and must end with a null byte, so it can be at most 127 bytes long | Body is defined in `Protocol.h`; allowed names and error replies are in Section 13 |
+| PAIR_HELLO_REPLY | `PortBody`: `port uint16` big-endian (2 B); no status field | Body is defined in `Protocol.h`; errors are reported with `ERROR_MSG` (Section 13.2) |
 | DEVICE_DATA | `DataBody`, 24 B; `messageId` is ignored on receipt and Original assigns a new ID | Body is defined in `Protocol.h` |
 | GET_MESSAGES | Empty body, length 0 | Type is defined in `Protocol.h` |
-| RESPONSE | `ResponseHeader`: `count uint16` big-endian + `isLast uint8` (0 or 1), followed by exactly `count` `DataBody` records (24 B each); at most 12003 B total for 500 records | Structure and field order are defined in `Protocol.h`; confirm contract approval in Section 12 |
+| RESPONSE | `ResponseHeader`: `count uint16` big-endian + `isLast uint8` (0 or 1), followed by exactly `count` `DataBody` records (24 B each); at most 12003 B total for 500 records | Structure and field order are defined in `Protocol.h`; packet rules are in Section 7 |
 | ERROR_MSG | `ErrorBody`: `errorCode uint16` big-endian (2 B) | Body is defined in `Protocol.h` |
 
 `PROPOSAL — AWAITING APPROVAL` is not considered a frozen format until accepted by A and B.
@@ -85,8 +85,6 @@ One message flows as follows:
 The `QueueProc` process listens on port `0`, so the operating system assigns an available port. `Master` starts the process and passes it the anonymous-pipe handle through the command line. When the listener is ready, `QueueProc` writes the assigned port to the pipe as 2 bytes, big-endian. The port is not passed as a command-line argument.
 
 `Master` waits at most `QUEUE_PROC_READY_TIMEOUT_MS` (currently 5000 ms) for the readiness notification. It may return the port to a client or peer process only after receiving it. If the notification does not arrive before the timeout, process startup has failed.
-
-**PROPOSAL — AWAITING APPROVAL.**
 
 ### 5.1 Command Line and Stop Signals (Step 6)
 
@@ -126,8 +124,6 @@ The `QueueProc` process listens on port `0`, so the operating system assigns an 
 | `ERROR_BODY_SIZE` | 2 B |
 
 ## 7. Integrity Update
-
-**PROPOSAL (Step 5) — AWAITING APPROVAL BY B.**
 
 `Original-QueueProc` runs the integrity update once per process start, on its first connection to `Copy-QueueProc`.
 
@@ -201,17 +197,19 @@ Transferring `queueName` between components must copy the name into the receivin
 
 ## 12. Open Questions
 
-1. The concrete formats of `CONNECT`, `PAIR_HELLO`, `CONNECT_REPLY`, and `PAIR_HELLO_REPLY` are proposals pending approval.
-2. `Protocol.h` defines `RESPONSE` as `count uint16` followed by `isLast uint8`; this contract adopts that order as a proposal pending approval.
-3. The port mechanism uses an anonymous pipe: the handle is passed to the process on the command line, and `QueueProc` writes the actual port as 2 bytes, big-endian. `Master` waits up to `QUEUE_PROC_READY_TIMEOUT_MS`. **PROPOSAL — AWAITING APPROVAL.**
-4. The log format in Section 8 is aligned with `LogFormat.h`; B must confirm that it is accepted in the contract.
-5. **Resolved by Member A with option (a), awaiting review by B:** `Original-QueueProc` listens from startup and answers every device handshake with `BUSY` until the integrity update has finished. `OriginalMaster` does not track synchronization and never sends `BUSY`. See Section 13.5 (handshake) and Section 7.
-6. CRC-32 (IEEE 802.3) from the log format will be implemented in `Common` in Step 1. Confirm that the planned implementation matches this format.
-7. `PortBody` for `CONNECT_REPLY` contains only the port and has no status field. The proposal is to report errors using `ERROR_MSG`; confirm that this behavior is desired. The concrete error codes proposed for `CONNECT` are in Section 13.2.
+All questions are resolved (2026-12-22, A and B).
+
+1. **Resolved:** the formats of `CONNECT`, `PAIR_HELLO`, `CONNECT_REPLY` and `PAIR_HELLO_REPLY` in Section 3 are accepted.
+2. **Resolved:** `RESPONSE` is `count uint16` followed by `isLast uint8`, as in `Protocol.h`.
+3. **Resolved:** the port mechanism uses an anonymous pipe: the handle is passed to the process on the command line, and `QueueProc` writes the actual port as 2 bytes, big-endian. `Master` waits up to `QUEUE_PROC_READY_TIMEOUT_MS` (Section 5).
+4. **Resolved:** the log format in Section 8 matches `LogFormat.h`; approved by A and B on 2026-12-19.
+5. **Resolved with option (a):** `Original-QueueProc` listens from startup and answers every device handshake with `BUSY` until the integrity update has finished. `OriginalMaster` does not track synchronization and never sends `BUSY`. See Section 13.5 (handshake) and Section 7.
+6. **Resolved:** CRC-32 (IEEE 802.3) is implemented in `Common` (`Crc32`, Step 1) and used by both logs.
+7. **Resolved:** `PortBody` for `CONNECT_REPLY` and `PAIR_HELLO_REPLY` contains only the port and has no status field; errors are reported with `ERROR_MSG`. The error codes are in Section 13.2.
 
 ## 13. Queue Names, CONNECT Errors and Host Selection
 
-**PROPOSAL — AWAITING APPROVAL.** These rules were introduced with the Step 2 `OriginalMaster` work (PR #4) and apply to both sides: `CopyMaster` and `Copy-QueueProc` use the same rules and can reuse `Common/QueueName`.
+These rules were introduced with the Step 2 `OriginalMaster` work (PR #4) and apply to both sides: `CopyMaster` and `Copy-QueueProc` use the same rules and can reuse `Common/QueueName`.
 
 ### 13.1 Queue Names
 
@@ -252,7 +250,7 @@ A queue process always runs on the same machine as the master that started it, s
 
 - `Original-QueueProc` sends `PAIR_HELLO` at startup. While `CopyMaster` or `Copy-QueueProc` cannot be reached, or `CopyMaster` answers `ERROR_MSG`, it repeats `PAIR_HELLO` every 500 ms until pairing succeeds. Until the queue has been synchronized once, devices get `BUSY` meanwhile (Section 13.5). After that, devices are also accepted while the connection is down, and their messages wait in the pending queue.
 - `Original-QueueProc` opens the connection right after `PAIR_HELLO_REPLY`; the connection belongs to the queue named in `PAIR_HELLO`. On the first connection after a process start, the first frame is `GET_MESSAGES` (integrity update, Section 7) and `DATA` follows only after the final `RESPONSE`. On a later connection `DATA` may come first.
-- **`GET_MESSAGES` (Step 5):** it can arrive at any time, at startup and later when a device calls `GetMessages` (Section 13.5). `Copy-QueueProc` answers each one with all messages stored when it handles the request, in log order, in `RESPONSE` packets of at most 500 records, with `isLast = 1` in exactly one packet, the final one; an empty log gives one packet with `count = 0` and `isLast = 1`. It should read and send packet by packet, without collecting all messages in memory. `Original-QueueProc` has at most one `GET_MESSAGES` without a final `RESPONSE` on the connection.
+- **`GET_MESSAGES` (Step 5):** it can arrive at any time, at startup and later when a device calls `GetMessages` (Section 13.5). `Copy-QueueProc` answers each one with all messages stored when it handles the request (written and flushed with `FlushFileBuffers`, the same records that may get an `ACK`, Section 10), in log order, in `RESPONSE` packets of at most 500 records, with `isLast = 1` in exactly one packet, the final one; an empty log gives one packet with `count = 0` and `isLast = 1`. It should read and send packet by packet, without collecting all messages in memory. If it cannot read its log while answering, it sends `ERROR_MSG(ERR_UNKNOWN)` and closes the connection, as after a failed write; `Original-QueueProc` treats this as a broken connection. `Original-QueueProc` has at most one `GET_MESSAGES` without a final `RESPONSE` on the connection.
 - **Mixing frames (Step 5):** `ACK` frames may be sent between `RESPONSE` frames, but each frame must be written as a whole, so writes on the connection need a lock if two threads send. `DATA` may arrive while the answer is being sent. During a transfer `Original-QueueProc` does not check `ACK_TIMEOUT_MS`; instead, the next `RESPONSE` must arrive within `RESPONSE_TIMEOUT_MS` (5000 ms). The ACK timeout counts again from the end of the transfer.
 - If a device reads slowly, `Original-QueueProc` may stop reading this connection for up to 2 s per packet, so a send in `Copy-QueueProc` can block that long.
 - `Original-QueueProc` sends `DATA` (24 B `DataBody`) and reads `ACK` (8 B `AckBody`) on the same connection. **Send window (Step 4):** it keeps up to `SEND_WINDOW_SIZE` (64) `DATA` frames sent without an `ACK`, sent in increasing `messageId` order. `ACK`s may arrive in any order (for example after a batch flush); each `ACK` removes only the message with its `messageId` and frees one window slot.
@@ -265,9 +263,7 @@ A queue process always runs on the same machine as the master that started it, s
 
 ### 13.5 Device Connection ClientLib -> Original-QueueProc (Step 5)
 
-**PROPOSAL (Step 5) — AWAITING APPROVAL BY B.**
-
-This section adds three uses that the tables in Sections 2 and 3 do not list yet: `CONNECT` / `CONNECT_REPLY` between `ClientLib` and `Original-QueueProc`, `BUSY` sent by `Original-QueueProc`, and `GET_MESSAGES` / `RESPONSE` between `ClientLib` and `Original-QueueProc`.
+This section adds three uses, also listed in the tables in Sections 2 and 3: `CONNECT` / `CONNECT_REPLY` between `ClientLib` and `Original-QueueProc`, `BUSY` sent by `Original-QueueProc`, and `GET_MESSAGES` / `RESPONSE` between `ClientLib` and `Original-QueueProc`.
 
 Handshake. After `OriginalMaster` has returned the port, the device opens a TCP connection to `Original-QueueProc` and sends `CONNECT` (`QueueNameBody`) on it as the first frame:
 
