@@ -31,9 +31,18 @@ DWORD WINAPI WriterThread::ThreadMain(LPVOID parameter)
         {
             if (!context->log.AppendBatch(message, 1) || !context->log.Flush())
             {
-                // Not stored, so no ACK (contract 13.4). ERROR_MSG and closing the connection: next step.
-                printf("[CopyQueueProc %s] cannot store message %llu\n",
+                // Not stored, so no ACK (contract 13.4): ERROR_MSG(ERR_UNKNOWN), then end the connection.
+                printf("[CopyQueueProc %s] cannot store message %llu; closing the connection\n",
                     context->queueName, (unsigned long long)message->messageId);
+                ErrorBody error;
+                error.errorCode = ERR_UNKNOWN;
+                uint8_t errorBytes[ERROR_BODY_SIZE];
+                if (SerializeErrorBody(&error, errorBytes))
+                {
+                    (void)WriteFrame(&context->connection, (uint8_t)MessageType::ERROR_MSG, errorBytes,
+                        ERROR_BODY_SIZE);
+                }
+                (void)context->connection.Shutdown();   // the receiver's ReadFrame fails and it ends
                 delete message;
                 continue;
             }
