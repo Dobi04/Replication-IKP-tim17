@@ -377,3 +377,254 @@ TEST(CopyQueueProcStoresEachMessageBeforeItsAck)
 
     return true;
 }
+
+// Step 4 tests for Copy-QueueProc: batches, a failed write, a broken connection, lost ACKs and a restart. The test
+// plays Original-QueueProc: it sends up to SEND_WINDOW_SIZE messages without waiting and resends unacknowledged ones.
+
+/** @brief Number of messages in the Step 4 volume test: 10 devices x 1000 messages (milestone M3). */
+#define COPY_M3_MESSAGES 10000
+/** @brief Number of devices in the Step 4 volume test. */
+#define COPY_M3_DEVICES 10
+
+/** @brief Send one DATA frame without waiting for its ACK. */
+static bool SendData(TcpConnection* connection, uint64_t messageId)
+{
+    DataBody body = {};
+    body.messageId = messageId;
+    body.deviceNumber = (uint32_t)((messageId - 1) % COPY_M3_DEVICES + 1);
+    body.current = 1.5f;
+    body.voltage = 230.0f;
+    body.power = body.current * body.voltage;
+    uint8_t bytes[DATA_BODY_SIZE];
+    return SerializeDataBody(&body, bytes) &&
+           WriteFrame(connection, (uint8_t)MessageType::DATA, bytes, sizeof(bytes));
+}
+
+/** @brief Read one frame and return the messageId of its ACK in messageId; false for any other frame or an error. */
+static bool ReadAck(TcpConnection* connection, uint64_t* messageId)
+{
+    FrameHeader reply;
+    uint8_t body[ACK_BODY_SIZE];
+    AckBody ack;
+    if (!ReadFrame(connection, &reply, body, sizeof(body)) || reply.type != (uint8_t)MessageType::ACK ||
+        reply.bodyLength != ACK_BODY_SIZE || !DeserializeAckBody(body, &ack))
+    {
+        return false;
+    }
+    *messageId = ack.messageId;
+    return true;
+}
+
+/** @brief Open the direct connection to Copy-QueueProc with a time limit for everything done on it. */
+static bool ConnectToCopy(TcpConnection* connection, uint16_t port, DWORD timeoutMs)
+{
+    return connection->Connect("127.0.0.1", port) && connection->SetTimeout(timeoutMs);
+}
+
+/** @brief Return the ID of the only process in the job besides the master, or 0. */
+static uint32_t FindCopyQueueProcId(HANDLE job, uint32_t masterId)
+{
+    uint32_t ids[MAX_JOB_PROCESSES];
+    uint32_t count = JobProcessIds(job, ids, MAX_JOB_PROCESSES);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        if (ids[i] != masterId)
+        {
+            return ids[i];
+        }
+    }
+    return 0;
+}
+
+/** @brief Return true if the log holds exactly the messages 1..count, each one once and in order. */
+static bool LogHoldsExactly(const char* path, int count)
+{
+    uint64_t* ids = new uint64_t[count + 1];
+    int found = ReadCopyLogIds(path, ids, count + 1);
+    bool ok = found == count;
+    for (int i = 0; ok && i < count; ++i)
+    {
+        ok = ids[i] == (uint64_t)i + 1;
+    }
+    if (!ok)
+    {
+        printf("  log: %d record(s), expected exactly 1..%d\n", found, count);
+    }
+    delete[] ids;
+    return ok;
+}
+
+/**
+ * @brief Send every message up to last that has no ACK yet, oldest first, with at most SEND_WINDOW_SIZE in flight.
+ * Stops as soon as *ackedCount reaches stopAt: the messages still in flight then have no ACK, as after a break.
+ * @param acked One flag per messageId; *ackedCount is the number of set flags.
+ * @return false if a send fails or a frame is not the ACK of a message in flight.
+ */
+static bool SendWindow(TcpConnection* connection, bool* acked, uint32_t* ackedCount, uint32_t last, uint32_t stopAt)
+{
+    uint32_t next = 1;
+    uint32_t inFlight = 0;
+    while (*ackedCount < stopAt)
+    {
+        for (; next <= last && inFlight < SEND_WINDOW_SIZE; ++next)
+        {
+            if (!acked[next])
+            {
+                if (!SendData(connection, next))
+                {
+                    return false;
+                }
+                ++inFlight;
+            }
+        }
+        uint64_t id = 0;
+        if (!ReadAck(connection, &id) || id == 0 || id >= next || acked[id])
+        {
+            return false;
+        }
+        acked[id] = true;
+        ++*ackedCount;
+        --inFlight;
+    }
+    return true;
+}
+
+TEST(CopyQueueProcAcksEveryMessageOfABatch)
+{
+    SocketInit sockets;
+    const char* queueName = "red-copy-batch";
+    char logPath[MAX_PATH];
+    ASSERT_TRUE(BuildCopyLogPath(queueName, logPath, MAX_PATH));
+    (void)DeleteFileA(logPath);
+
+    HANDLE job = StartCopyMasterInJob(NULL);
+    ASSERT_TRUE(job != NULL);
+    JobGuard guard(job);
+    uint16_t port = 0;
+    ASSERT_TRUE(RequestCopyPortWithRetry(queueName, &port));
+    TcpConnection original;
+    ASSERT_TRUE(ConnectToCopy(&original, port, COPY_ACK_TIMEOUT_MS));
+
+    // Every message is sent twice in a row before any ACK is read, so both copies wait in the queue together.
+    const uint32_t messages = 100;   // more than one batch
+    for (uint32_t id = 1; id <= messages; ++id)
+    {
+        ASSERT_TRUE(SendData(&original, id));
+        ASSERT_TRUE(SendData(&original, id));
+    }
+    uint32_t acks[messages + 1] = {};
+    for (uint32_t i = 0; i < 2 * messages; ++i)
+    {
+        uint64_t id = 0;
+        ASSERT_TRUE(ReadAck(&original, &id));
+        ASSERT_TRUE(id >= 1 && id <= messages);
+        ++acks[id];
+    }
+    for (uint32_t id = 1; id <= messages; ++id)
+    {
+        ASSERT_EQ(acks[id], 2u);
+    }
+    ASSERT_TRUE(LogHoldsExactly(logPath, (int)messages));   // the second copy got an ACK but was not written
+    return true;
+}
+
+TEST(CopyQueueProcSendsNoAckWhenTheWriteFails)
+{
+    SocketInit sockets;
+    const char* queueName = "red-copy-fail";
+    char logPath[MAX_PATH];
+    ASSERT_TRUE(BuildCopyLogPath(queueName, logPath, MAX_PATH));
+    (void)DeleteFileA(logPath);
+
+    HANDLE job = StartCopyMasterInJob(NULL);
+    ASSERT_TRUE(job != NULL);
+    JobGuard guard(job);
+    uint16_t port = 0;
+    ASSERT_TRUE(RequestCopyPortWithRetry(queueName, &port));
+    TcpConnection original;
+    ASSERT_TRUE(ConnectToCopy(&original, port, COPY_ACK_TIMEOUT_MS));
+    ASSERT_TRUE(SendDataExpectAck(&original, 1));
+    ASSERT_TRUE(SendDataExpectAck(&original, 2));
+
+    // Simulated disk error: everything after the two records is locked, so WriteFile in Copy-QueueProc fails.
+    ScopedHandle file(CreateFileA(logPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, NULL));
+    ASSERT_TRUE(file.Get() != INVALID_HANDLE_VALUE);
+    const DWORD lockStart = 2 * LOG_DATA_RECORD_SIZE;
+    const DWORD lockLength = 1024 * 1024;
+    ASSERT_TRUE(LockFile(file.Get(), lockStart, 0, lockLength, 0));
+
+    // First the failed write itself, then a new connection while the log still cannot be used.
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        if (attempt > 0)
+        {
+            ASSERT_TRUE(ConnectToCopy(&original, port, COPY_ACK_TIMEOUT_MS));
+        }
+        for (uint32_t id = 3; id <= 12; ++id)
+        {
+            (void)SendData(&original, id);   // may fail: the connection is closed after the first failed batch
+        }
+        ULONGLONG start = GetTickCount64();
+        uint64_t id = 0;
+        ASSERT_TRUE(!ReadAck(&original, &id));                         // ERROR_MSG or a closed connection
+        ASSERT_TRUE(GetTickCount64() - start < COPY_ACK_TIMEOUT_MS);   // and not just silence
+        original.Close();
+    }
+
+    // The error is gone: the resent messages are stored once, after the two old ones.
+    ASSERT_TRUE(UnlockFile(file.Get(), lockStart, 0, lockLength, 0));
+    ASSERT_TRUE(LogHoldsExactly(logPath, 2));
+    ASSERT_TRUE(ConnectToCopy(&original, port, COPY_ACK_TIMEOUT_MS));
+    for (uint32_t id = 3; id <= 12; ++id)
+    {
+        ASSERT_TRUE(SendDataExpectAck(&original, id));
+    }
+    ASSERT_TRUE(LogHoldsExactly(logPath, 12));
+    return true;
+}
+
+TEST(CopyQueueProcM3DisconnectAndRestartNoLossNoDuplicates)
+{
+    SocketInit sockets;
+    const char* queueName = "red-copy-m3";
+    const DWORD phaseTimeoutMs = 30000;
+    char logPath[MAX_PATH];
+    ASSERT_TRUE(BuildCopyLogPath(queueName, logPath, MAX_PATH));
+    (void)DeleteFileA(logPath);
+
+    uint32_t masterId = 0;
+    HANDLE job = StartCopyMasterInJob(&masterId);
+    ASSERT_TRUE(job != NULL);
+    JobGuard guard(job);
+    uint16_t port = 0;
+    ASSERT_TRUE(RequestCopyPortWithRetry(queueName, &port));
+
+    static bool acked[COPY_M3_MESSAGES + 1];
+    memset(acked, 0, sizeof(acked));
+    uint32_t ackedCount = 0;
+
+    // 1. The connection breaks with a full window: stored messages lose their ACK and are sent again.
+    TcpConnection original;
+    ASSERT_TRUE(ConnectToCopy(&original, port, phaseTimeoutMs));
+    ASSERT_TRUE(SendWindow(&original, acked, &ackedCount, COPY_M3_MESSAGES, 2000));
+    original.Close();
+
+    // 2. The same process accepts the new connection; then Copy-QueueProc is killed with a full window.
+    uint16_t samePort = 0;
+    ASSERT_TRUE(RequestCopyPort(queueName, &samePort));
+    ASSERT_EQ(samePort, port);
+    ASSERT_TRUE(ConnectToCopy(&original, port, phaseTimeoutMs));
+    ASSERT_TRUE(SendWindow(&original, acked, &ackedCount, COPY_M3_MESSAGES, 5000));
+    uint32_t queueProcId = FindCopyQueueProcId(job, masterId);
+    ASSERT_TRUE(queueProcId != 0);
+    TerminateById(queueProcId);
+    original.Close();
+
+    // 3. The new process rebuilds its index from the log, so messages stored before the kill are not written again.
+    ASSERT_TRUE(RequestCopyPort(queueName, &port));
+    ASSERT_TRUE(ConnectToCopy(&original, port, phaseTimeoutMs));
+    ASSERT_TRUE(SendWindow(&original, acked, &ackedCount, COPY_M3_MESSAGES, COPY_M3_MESSAGES));
+    ASSERT_TRUE(LogHoldsExactly(logPath, COPY_M3_MESSAGES));
+    return true;
+}

@@ -19,7 +19,7 @@ DWORD WINAPI ReceiverThread::ThreadMain(LPVOID parameter)
         if (!ReadFrame(&context->connection, &header, body, sizeof(body)))
         {
             printf("[CopyQueueProc %s] connection to Original closed or invalid frame\n", context->queueName);
-            return 0;   // the stream is out of sync; a new connection is handled in a later step
+            break;   // the stream is out of sync; main accepts a new connection
         }
 
         if (header.type != (uint8_t)MessageType::DATA || header.bodyLength != DATA_BODY_SIZE)
@@ -49,9 +49,22 @@ DWORD WINAPI ReceiverThread::ThreadMain(LPVOID parameter)
         }
         (void)context->messageReady.Set();   // wake the writer
     }
+
+    (void)context->connection.Shutdown();   // the writer must not wait on a connection nobody reads
+    {
+        ScopedLock<CriticalSection> guard(context->receivedLock);
+        context->receiving = false;
+    }
+    (void)context->messageReady.Set();   // the writer stores what is left in the queue and ends
+    return 0;
 }
 
 bool ReceiverThread::Start(CopyQueueProcContext* context)
 {
     return context != NULL && thread_.Start(ThreadMain, context);
+}
+
+void ReceiverThread::Join()
+{
+    (void)thread_.Join();
 }
