@@ -22,6 +22,16 @@ DWORD WINAPI ReceiverThread::ThreadMain(LPVOID parameter)
             break;   // the stream is out of sync; main accepts a new connection
         }
 
+        if (header.type == (uint8_t)MessageType::GET_MESSAGES && header.bodyLength == 0)
+        {
+            {
+                ScopedLock<CriticalSection> guard(context->receivedLock);
+                context->messagesRequested = true;
+            }
+            (void)context->messageReady.Set();   // wake the writer
+            continue;
+        }
+
         if (header.type != (uint8_t)MessageType::DATA || header.bodyLength != DATA_BODY_SIZE)
         {
             printf("[CopyQueueProc %s] unexpected frame type %u\n", context->queueName, (unsigned int)header.type);
