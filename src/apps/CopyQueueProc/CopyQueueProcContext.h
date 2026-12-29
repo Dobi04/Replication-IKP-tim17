@@ -16,6 +16,7 @@ struct CopyQueueProcContext
     /** @brief Construct the shared state; queueName is filled in by main. */
     CopyQueueProcContext()
         : receiving(false),
+          messagesRequested(false),
           messageReady(false, false),
           logReady(false)
     {
@@ -42,8 +43,9 @@ struct CopyQueueProcContext
     Queue received;                   // DATA messages from the receiver to the writer: DataBody* created with
                                       // new by the receiver, deleted by the writer after the ACK; not thread-safe
     bool receiving;                   // true while the receiver of the current connection runs
+    bool messagesRequested;           // true after a GET_MESSAGES until the writer takes it
     Event messageReady;               // auto reset: set by the receiver after each Push and when it ends
-    CriticalSection receivedLock;     // guards received and receiving; held only for one Push or one batch of Pops
+    CriticalSection receivedLock;     // guards received, receiving and messagesRequested; held only for one Push or one batch of Pops
     char logPath[MAX_PATH];           // the queue's log file; filled in by main
     LogIndex index;                   // IDs already in the log; rebuilt in main before the writer starts; used only by the writer
     AppendOnlyLog log;                // the queue's durable log; opened in main, written only by the writer

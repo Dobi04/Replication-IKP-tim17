@@ -4,15 +4,17 @@
 #include "Common/MessageTypes.h"
 #include "Common/Protocol.h"
 #include "CopyQueueProcContext.h"
+#include "IntegrityResponder.h"
 #include "Net/FrameIO.h"
 
 #include <stdio.h>
 
 /**
- * @brief Wait for messages and take everything that is waiting, up to WRITE_BATCH_MAX. The caller deletes them.
- * @return the number of messages, or 0 when the receiver has ended and the queue is empty.
+ * @brief Wait for messages or a GET_MESSAGES and take everything that is waiting, up to WRITE_BATCH_MAX messages.
+ * The caller deletes the messages. requested receives true if a GET_MESSAGES was waiting.
+ * @return the number of messages; 0 without a request means the receiver has ended and the queue is empty.
  */
-static uint32_t TakeBatch(CopyQueueProcContext* context, DataBody** batch)
+static uint32_t TakeBatch(CopyQueueProcContext* context, DataBody** batch, bool* requested)
 {
     for (;;)
     {
@@ -24,13 +26,15 @@ static uint32_t TakeBatch(CopyQueueProcContext* context, DataBody** batch)
             {
                 batch[count++] = static_cast<DataBody*>(context->received.Pop());
             }
+            *requested = context->messagesRequested;
+            context->messagesRequested = false;
             receiving = context->receiving;
         }
-        if (count > 0 || !receiving)
+        if (count > 0 || *requested || !receiving)
         {
             return count;
         }
-        (void)context->messageReady.Wait(INFINITE);   // the queue is empty: sleep until the next message
+        (void)context->messageReady.Wait(INFINITE);   // nothing to do: sleep until the next message or request
     }
 }
 
@@ -116,10 +120,11 @@ DWORD WINAPI WriterThread::ThreadMain(LPVOID parameter)
     DataBody* batch[WRITE_BATCH_MAX];
     bool failed = false;      // a write failed: the rest of this connection is dropped, Original sends it again
     bool connected = true;    // false after a failed ACK: messages are still stored, but no ACK is sent
+    bool requested = false;   // Original asked for the stored messages
     uint32_t count = 0;
-    while ((count = TakeBatch(context, batch)) > 0)
+    while ((count = TakeBatch(context, batch, &requested)) > 0 || requested)
     {
-        if (!failed && !StoreBatch(context, batch, count))
+        if (count > 0 && !failed && !StoreBatch(context, batch, count))
         {
             printf("[CopyQueueProc %s] cannot store %u message(s) from message %llu on; closing the connection\n",
                 context->queueName, (unsigned int)count, (unsigned long long)batch[0]->messageId);
@@ -137,6 +142,13 @@ DWORD WINAPI WriterThread::ThreadMain(LPVOID parameter)
                 connected = false;
             }
             delete batch[i];   // created with new by the receiver
+        }
+
+        if (requested && !failed && connected && !SendStoredMessages(context))
+        {
+            printf("[CopyQueueProc %s] cannot send the stored messages; closing the connection\n", context->queueName);
+            failed = true;
+            EndConnectionWithError(context);
         }
     }
     return 0;

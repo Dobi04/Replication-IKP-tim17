@@ -628,3 +628,135 @@ TEST(CopyQueueProcM3DisconnectAndRestartNoLossNoDuplicates)
     ASSERT_TRUE(LogHoldsExactly(logPath, COPY_M3_MESSAGES));
     return true;
 }
+
+// Step 5 tests for Copy-QueueProc: the answer to GET_MESSAGES (contract section 7). The test plays Original-QueueProc.
+
+/**
+ * @brief Send GET_MESSAGES and read the RESPONSE packets up to the one with isLast = 1.
+ * The messages must have the IDs 1, 2, 3... in this order. packets and messages receive the numbers read.
+ * @return false if a send or a read fails, a packet is invalid, another frame arrives or an ID is wrong.
+ */
+static bool GetStoredMessages(TcpConnection* connection, uint32_t* packets, uint32_t* messages)
+{
+    *packets = 0;
+    *messages = 0;
+    if (!WriteFrame(connection, (uint8_t)MessageType::GET_MESSAGES, NULL, 0))
+    {
+        return false;
+    }
+
+    uint8_t body[RESPONSE_HEADER_SIZE + INTEGRITY_PACKET_MAX_RECORDS * DATA_BODY_SIZE];
+    ResponseHeader response = {};
+    while (response.isLast == 0)
+    {
+        FrameHeader reply;
+        if (!ReadFrame(connection, &reply, body, sizeof(body)) || reply.type != (uint8_t)MessageType::RESPONSE ||
+            reply.bodyLength < RESPONSE_HEADER_SIZE || !DeserializeResponseHeader(body, &response) ||
+            response.isLast > 1 ||
+            reply.bodyLength != (uint32_t)(RESPONSE_HEADER_SIZE + response.count * DATA_BODY_SIZE))
+        {
+            return false;
+        }
+        for (uint32_t i = 0; i < response.count; ++i)
+        {
+            DataBody message;
+            if (!DeserializeDataBody(body + RESPONSE_HEADER_SIZE + i * DATA_BODY_SIZE, &message) ||
+                message.messageId != *messages + 1)
+            {
+                return false;
+            }
+            ++*messages;
+        }
+        ++*packets;
+    }
+    return true;
+}
+
+TEST(CopyQueueProcAnswersGetMessagesWithAnEmptyLog)
+{
+    SocketInit sockets;
+    const char* queueName = "red-copy-get-empty";
+    char logPath[MAX_PATH];
+    ASSERT_TRUE(BuildCopyLogPath(queueName, logPath, MAX_PATH));
+    (void)DeleteFileA(logPath);
+
+    HANDLE job = StartCopyMasterInJob(NULL);
+    ASSERT_TRUE(job != NULL);
+    JobGuard guard(job);
+    uint16_t port = 0;
+    ASSERT_TRUE(RequestCopyPortWithRetry(queueName, &port));
+    TcpConnection original;
+    ASSERT_TRUE(ConnectToCopy(&original, port, COPY_ACK_TIMEOUT_MS));
+
+    uint32_t packets = 0;
+    uint32_t messages = 0;
+    ASSERT_TRUE(GetStoredMessages(&original, &packets, &messages));
+    ASSERT_EQ(packets, 1u);
+    ASSERT_EQ(messages, 0u);
+    ASSERT_TRUE(SendDataExpectAck(&original, 1));   // the next frame is the ACK: no second packet was sent
+    return true;
+}
+
+TEST(CopyQueueProcSendsTenThousandMessagesInTwentyPackets)
+{
+    SocketInit sockets;
+    const char* queueName = "red-copy-get-m4";
+    char logPath[MAX_PATH];
+    ASSERT_TRUE(BuildCopyLogPath(queueName, logPath, MAX_PATH));
+    (void)DeleteFileA(logPath);
+
+    HANDLE job = StartCopyMasterInJob(NULL);
+    ASSERT_TRUE(job != NULL);
+    JobGuard guard(job);
+    uint16_t port = 0;
+    ASSERT_TRUE(RequestCopyPortWithRetry(queueName, &port));
+    TcpConnection original;
+    ASSERT_TRUE(ConnectToCopy(&original, port, COPY_ACK_TIMEOUT_MS));
+
+    static bool acked[COPY_M3_MESSAGES + 1];
+    memset(acked, 0, sizeof(acked));
+    uint32_t ackedCount = 0;
+    ASSERT_TRUE(SendWindow(&original, acked, &ackedCount, COPY_M3_MESSAGES, COPY_M3_MESSAGES));
+
+    uint32_t packets = 0;
+    uint32_t messages = 0;
+    ASSERT_TRUE(GetStoredMessages(&original, &packets, &messages));
+    ASSERT_EQ(packets, 20u);   // 10,000 / 500, without an empty packet at the end
+    ASSERT_EQ(messages, (uint32_t)COPY_M3_MESSAGES);
+    return true;
+}
+
+TEST(CopyQueueProcStoresNewMessagesAfterGetMessages)
+{
+    SocketInit sockets;
+    const char* queueName = "red-copy-get-append";
+    char logPath[MAX_PATH];
+    ASSERT_TRUE(BuildCopyLogPath(queueName, logPath, MAX_PATH));
+    (void)DeleteFileA(logPath);
+
+    HANDLE job = StartCopyMasterInJob(NULL);
+    ASSERT_TRUE(job != NULL);
+    JobGuard guard(job);
+    uint16_t port = 0;
+    ASSERT_TRUE(RequestCopyPortWithRetry(queueName, &port));
+    TcpConnection original;
+    ASSERT_TRUE(ConnectToCopy(&original, port, COPY_ACK_TIMEOUT_MS));
+    for (uint32_t id = 1; id <= 3; ++id)
+    {
+        ASSERT_TRUE(SendDataExpectAck(&original, id));
+    }
+
+    uint32_t packets = 0;
+    uint32_t messages = 0;
+    ASSERT_TRUE(GetStoredMessages(&original, &packets, &messages));
+    ASSERT_EQ(packets, 1u);
+    ASSERT_EQ(messages, 3u);
+
+    // Reading the log must not move the place where the next message is written.
+    ASSERT_TRUE(SendDataExpectAck(&original, 4));
+    ASSERT_TRUE(LogHoldsExactly(logPath, 4));
+    ASSERT_TRUE(GetStoredMessages(&original, &packets, &messages));
+    ASSERT_EQ(packets, 1u);
+    ASSERT_EQ(messages, 4u);
+    return true;
+}
